@@ -90,6 +90,13 @@ struct Draft: Equatable {
 enum Tab: String { case sessions = "会话", todos = "待办" }
 enum Mode { case compact, expanded }
 
+enum IslandMetrics {
+    static let status: CGFloat = 176
+    static let mail: CGFloat = 62
+    static let timer: CGFloat = 54
+    static let height: CGFloat = 38
+}
+
 struct Focus {
     let id: Int
     let end: Date
@@ -225,8 +232,9 @@ final class Board: ObservableObject {
         if mode == .compact {
             // Reserve one fixed slot for each participant, keeping the
             // envelope stationary even during a completion announcement.
-            let width: CGFloat = 214 + (mail == nil ? 0 : 70) + (focus == nil ? 0 : 54)
-            return NSSize(width:width, height:notice == nil || mail?.expanded == true ? 38 : 60)
+            let width = IslandMetrics.status + (mail == nil ? 0 : IslandMetrics.mail)
+                + (focus == nil ? 0 : IslandMetrics.timer)
+            return NSSize(width:width, height:notice == nil || mail?.expanded == true ? IslandMetrics.height : 60)
         }
         let rowHeight: Int
         if tab == .sessions {

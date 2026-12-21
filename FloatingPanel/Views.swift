@@ -68,6 +68,7 @@ private struct MailSlot: View {
     @LocalState private var over = false
     var body: some View {
         if let mail = board.mail {
+            let idleOpacity = board.mode == .compact ? 0.0 : 0.06
             Button { board.toggleMail() } label: {
                 HStack(spacing:5) {
                     Image(systemName:mail.online ? (mail.unread > 0 ? "envelope.fill" : "envelope") : "wifi.slash")
@@ -75,7 +76,7 @@ private struct MailSlot: View {
                     Text(mail.online ? countText(mail.unread) : "—").foregroundStyle(.primary)
                 }
                 .frame(minWidth:52,minHeight:26).padding(.horizontal,2)
-                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : 0.06)),in:Capsule())
+                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : idleOpacity)),in:Capsule())
                 .contentShape(Capsule())
             }.buttonStyle(.plain)
             .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
@@ -88,35 +89,55 @@ private struct MailSlot: View {
 
 private struct Island: View {
     @ObservedObject var board: Board
+    private var status: some View {
+        HStack(spacing:0) {
+            Mark()
+            if board.online == false {
+                Spacer().frame(width:12)
+                Label("重连中",systemImage:"wifi.slash").foregroundStyle(.orange)
+            } else {
+                Spacer(minLength:5)
+                Label(countText(board.state.running),systemImage:"waveform")
+                    .foregroundStyle(.primary).labelStyle(IslandLabel(tint:.teal))
+                Spacer(minLength:5)
+                Label(countText(board.state.unread),systemImage:"tray.fill")
+                    .labelStyle(IslandLabel(tint:board.state.unread > 0 ? .orange : .secondary))
+                Spacer(minLength:5)
+                Label(countText(board.state.remaining),systemImage:"checklist")
+                    .labelStyle(IslandLabel(tint:.primary))
+            }
+            if let f = board.focus {
+                Spacer(minLength:5)
+                ClockLabel(focus:f).foregroundStyle(.orange)
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:0) {
-                HStack(spacing:12) {
-                    Mark()
-                    if board.online == false {
-                        Label("重连中",systemImage:"wifi.slash").foregroundStyle(.orange)
-                    } else {
-                        Label(countText(board.state.running),systemImage:"waveform")
-                            .foregroundStyle(.primary).labelStyle(IslandLabel(tint:.teal))
-                        Label(countText(board.state.unread),systemImage:"tray.fill")
-                            .labelStyle(IslandLabel(tint:board.state.unread > 0 ? .orange : .secondary))
-                        Label(countText(board.state.remaining),systemImage:"checklist")
-                            .labelStyle(IslandLabel(tint:.primary))
-                    }
-                    if let f = board.focus { ClockLabel(focus:f).foregroundStyle(.orange) }
+                // Keep the divider fixed. Only tighten the type when larger
+                // counts no longer fit at the standard size.
+                ViewThatFits(in:.horizontal) {
+                    status.padding(.horizontal,16)
+                    status.font(.system(size:10,weight:.semibold,design:.rounded))
+                        .padding(.horizontal,11)
                 }
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .padding(.horizontal,12).frame(maxWidth:.infinity,maxHeight:.infinity)
+                .lineLimit(1)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(Handle(board:board) { board.setMode(.expanded) })
                 .help("Clawd Studio · 运行、未读、待办 · 单击展开")
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
                 .accessibilityAction { board.setMode(.expanded) }
                 if board.mail != nil {
-                    Divider().frame(height:16)
-                    MailSlot(board:board).frame(width:63).padding(.trailing,6)
+                    MailSlot(board:board)
+                        .frame(width:IslandMetrics.mail)
+                        .overlay(alignment:.leading) {
+                            Divider().frame(height:16).allowsHitTesting(false)
+                        }
                 }
-            }.frame(height:38)
+            }.frame(height:IslandMetrics.height)
             if let text = board.notice, board.mail?.expanded != true {
                 Text(text).font(.system(size:11,weight:.medium)).lineLimit(1).truncationMode(.middle)
                     .padding(.horizontal,14).padding(.bottom,8)
@@ -133,7 +154,7 @@ private struct IslandLabel: LabelStyle {
         HStack(spacing:4) {
             configuration.icon.foregroundStyle(tint)
             configuration.title.contentTransition(.numericText())
-        }
+        }.fixedSize()
     }
 }
 

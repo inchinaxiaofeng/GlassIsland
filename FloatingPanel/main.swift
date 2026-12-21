@@ -43,7 +43,7 @@ final class FirstClick: NSHostingView<BoardView> {
 
 @MainActor
 final class PanelApp: NSObject, NSApplicationDelegate {
-    let panel = HUD(contentRect:NSRect(x:0,y:0,width:214,height:38),styleMask:[.borderless,.nonactivatingPanel],
+    let panel = HUD(contentRect:NSRect(x:0,y:0,width:IslandMetrics.status,height:IslandMetrics.height),styleMask:[.borderless,.nonactivatingPanel],
                     backing:.buffered,defer:false)
     let board = Board()
     lazy var bridge = SharedIsland(self)
@@ -75,12 +75,14 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
         let root = FirstClick(rootView:BoardView(board:board))
         root.sizingOptions = []
         root.wantsLayer = true
+        glass.wantsLayer = true
+        glass.layer?.cornerCurve = .continuous
         glass.style = .regular
         glass.cornerRadius = 19
         #if compiler(>=6.4)
@@ -134,13 +136,19 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         let limit = min(630, b.height)
         if limit != board.maxHeight { board.maxHeight = limit }
         let size = board.size
+        // Keep the compact glass edge free of the window server's dark halo.
+        let raised = board.mode == .expanded
+        if panel.hasShadow != raised { panel.hasShadow = raised }
         glass.cornerRadius = board.mode == .compact ? min(25,size.height / 2) : 26
+        // The glass also draws a thin outer stroke, separate from NSWindow's shadow.
+        glass.layer?.cornerRadius = raised ? 0 : glass.cornerRadius
+        glass.layer?.masksToBounds = !raised
         let x = max(b.minX,min(anchor.x - size.width/2,b.maxX - size.width))
         let y = max(b.minY,min(anchor.y,b.maxY) - size.height)
         let frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:size)
         if panel.frame != frame {
             panel.setFrame(frame,display:true)
-            panel.invalidateShadow()
+            if raised { panel.invalidateShadow() }
         }
         if (board.mode == .compact) != (lastMode == .compact) && panel.isVisible &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
