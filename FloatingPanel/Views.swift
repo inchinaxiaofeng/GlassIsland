@@ -75,9 +75,9 @@ private struct MailSlot: View {
                         .foregroundStyle(mail.online ? Color.blue : .secondary)
                     Text(mail.online ? countText(mail.unread) : "—").foregroundStyle(.primary)
                 }
-                .frame(minWidth:52,minHeight:26).padding(.horizontal,2)
+                .frame(minWidth:52,minHeight:board.mode == .compact ? 26 : 30).padding(.horizontal,2)
                 .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : idleOpacity)),in:Capsule())
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
             }.buttonStyle(.plain)
             .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
             .onHover { over = $0 }
@@ -91,7 +91,10 @@ private struct Island: View {
     @ObservedObject var board: Board
     private var status: some View {
         HStack(spacing:0) {
-            Mark()
+            if board.state.waiting > 0 {
+                Label(countText(board.state.waiting),systemImage:"questionmark.bubble.fill")
+                    .labelStyle(IslandLabel(tint:.orange)).foregroundStyle(.orange)
+            } else { Mark() }
             if board.online == false {
                 Spacer().frame(width:12)
                 Label("重连中",systemImage:"wifi.slash").foregroundStyle(.orange)
@@ -125,11 +128,11 @@ private struct Island: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                .overlay(Handle(board:board) { board.setMode(.expanded) })
-                .help("Clawd Studio · 运行、未读、待办 · 单击展开")
+                .overlay(Handle(board:board) { board.reveal() })
+                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Clawd Studio · 运行、未读、待办 · 单击展开")
                 .accessibilityElement(children:.ignore)
-                .accessibilityLabel("运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
-                .accessibilityAction { board.setMode(.expanded) }
+                .accessibilityLabel("等你处理 \(board.state.waiting)，运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
+                .accessibilityAction { board.reveal() }
                 if board.mail != nil {
                     MailSlot(board:board)
                         .frame(width:IslandMetrics.mail)
@@ -141,6 +144,8 @@ private struct Island: View {
             if let text = board.notice, board.mail?.expanded != true {
                 Text(text).font(.system(size:11,weight:.medium)).lineLimit(1).truncationMode(.middle)
                     .padding(.horizontal,14).padding(.bottom,8)
+                    .frame(maxWidth:.infinity)
+                    .overlay(Handle(board:board) { board.reveal() })
             }
         }
         .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
@@ -184,7 +189,7 @@ private struct Heading: View {
     @ObservedObject var board: Board
     func segment(_ tab: Tab, _ n: Int) -> some View {
         Button { board.select(tab) } label: {
-            Text("\(tab.rawValue) \(n)").monospacedDigit()
+            Text(tab == .sessions && board.state.waiting > 0 ? "待处理 \(countText(board.state.waiting))" : "\(tab.rawValue) \(n)").monospacedDigit()
                 .font(.system(size:12,weight:board.tab == tab ? .semibold : .regular))
                 .foregroundStyle(board.tab == tab ? Color.primary : Color.secondary)
                 .frame(width:63,height:25)
@@ -226,6 +231,7 @@ private struct SessionTile: View {
     let session: Session
     let board: Board
     var tint: Color {
+        if session.waiting { return .orange }
         switch session.status {
         case "ERROR": return .red
         case "DONE": return mint
@@ -235,7 +241,7 @@ private struct SessionTile: View {
     var body: some View {
         Button { Task { await board.jump(session) } } label: {
             HStack(alignment:.top,spacing:9) {
-                Image(systemName:session.active ? "waveform" : (session.status == "ERROR" ? "exclamationmark.circle.fill" : "bubble.left.fill"))
+                Image(systemName:session.waiting ? "bubble.left.fill" : session.active ? "waveform" : (session.status == "ERROR" ? "exclamationmark.circle.fill" : "bubble.left.fill"))
                     .foregroundStyle(tint).frame(width:23,height:23).background(tint.opacity(0.1),in:Circle())
                 VStack(alignment:.leading,spacing:5) {
                     HStack(spacing:5) {
@@ -262,7 +268,7 @@ private struct SessionTile: View {
                         }
                     }
                 }
-            }.modifier(Tile(accent:session.unread == true ? coral.opacity(0.65) : nil))
+            }.modifier(Tile(accent:session.waiting ? gold : session.unread == true ? coral.opacity(0.65) : nil))
         }.buttonStyle(.plain)
          .help((session.target?.title ?? "打开此会话") + " · 右键查看更多操作")
          .contextMenu {
@@ -470,6 +476,22 @@ struct BoardView: View {
             }
             content.frame(maxHeight:.infinity)
                 .disabled(board.saving || board.draft != nil || board.deleteTarget != nil || board.online == false)
+            if board.reportPrompt {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("今天还没有日报").font(.system(size:12,weight:.semibold))
+                    Text("生成时会将今天的会话片段和待办交给 Codex 处理。")
+                        .font(.system(size:11)).foregroundStyle(.secondary)
+                    HStack {
+                        Button("打开目录") {
+                            if !board.openDocument(board.reportDirectory) { board.hint("未能打开日报目录") }
+                        }
+                        Spacer()
+                        Button("取消") { board.reportPrompt = false; board.layout() }
+                        Button("生成并打开") { Task { await board.generateReport() } }
+                            .buttonStyle(.borderedProminent)
+                    }.controlSize(.small)
+                }.padding(9).background(.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
+            }
             Divider()
             HStack(spacing:8) {
                 Button { board.edit() } label: {
@@ -480,9 +502,18 @@ struct BoardView: View {
                 Spacer()
                 if board.saving { ProgressView().controlSize(.small) }
                 MailSlot(board:board)
-                Button("打开日报") { board.openReport() }.buttonStyle(.plain)
-                    .font(.system(size:12)).foregroundStyle(.secondary)
-                Glyph(icon:"arrow.up.left.and.arrow.down.right",tip:"移回屏幕顶部") { board.reposition() }
+                Button { board.openReport() } label: {
+                    HStack(spacing:4) {
+                        if board.generating { ProgressView().controlSize(.small) }
+                        else { Image(systemName:"doc.text") }
+                        Text(board.generating ? "生成中" : "日报")
+                    }.font(.system(size:12,weight:.medium))
+                        .frame(width:66,height:29)
+                        .background(.primary.opacity(0.065),in:Capsule()).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(board.generating).help("打开今日日报，或选择生成")
+                Glyph(icon:board.enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      tip:board.enlarged ? "还原面板大小" : "放大面板",color:.primary) { board.toggleSize() }
+
             }
         }
         .padding(.horizontal,14).padding(.top,11).padding(.bottom,13)
@@ -506,7 +537,7 @@ struct BoardView: View {
                         ForEach(board.rows) { t in TodoTile(todo:t,board:board) }
                     }
                 }.padding(.vertical,1)
-            }.scrollIndicators(.automatic).id(board.tab)
+            }.scrollIndicators(.automatic).id(board.tab.rawValue + (board.tab == .sessions ? String(board.state.waiting) : ""))
         }
     }
 }
