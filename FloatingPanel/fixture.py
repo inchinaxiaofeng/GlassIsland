@@ -1,0 +1,102 @@
+"""Loopback HUD for native tests. Both the server and editor use a temporary HOME."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+
+def task(tid, title, priority, due="", daily=False):
+    return dict(id=tid, title=title, priority=priority, due_time=due,
+                is_daily=int(daily), status="pending", pomo_count=0)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path != "/api/state":
+            return self.send_error(404)
+        self.reply(dict(sessions=sessions, todos=json.loads(tasks.read_text())))
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        rows = json.loads(tasks.read_text())
+        if self.path == "/api/session/focus":
+            assert body["workspace"] == "", "direct jumps must not use title matching"
+            next(s for s in sessions if s["id"] == body["id"])["unread"] = False
+        elif self.path == "/api/todo/add":
+            title = body["title"]
+            due = ""
+            if title[2:3] == ":" and title[5:6] == " ":
+                due, title = title[:5], title[6:]
+            rows.append(task(len(rows)+1, title, body["prio"], due, body["is_daily"]))
+        elif self.path in ("/api/todo/toggle", "/api/todo/delete", "/api/todo/pomo"):
+            row = next(r for r in rows if r["id"] == body["id"])
+            if self.path.endswith("/toggle"):
+                row["status"] = "pending" if row["status"] == "done" else "done"
+            elif self.path.endswith("/delete"):
+                rows.remove(row)
+            else:
+                row["pomo_count"] += 1
+        else:
+            return self.send_error(404)
+        tasks.write_text(json.dumps(rows))
+        self.reply({"ok": True})
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    os.environ["HOME"] = str(root)
+    os.environ["CLAWD_DAILY_DIR"] = str(root / "daily")
+    with sqlite3.connect(root / "test.db") as fixture:
+        fixture.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT)")
+        fixture.executemany("INSERT INTO conversation_summaries VALUES (?,?)", [
+            (str(uuid.UUID(int=i)), str(uuid.UUID(int=i+1))) for i in (2,3)])
+    scripts = root / ".gemini/config/scripts"
+    scripts.mkdir(parents=True)
+    # Exercise the same subprocess and stdin path as a real edit, with a stub module.
+    (scripts / "clawd_daily_db.py").write_text("""
+import json
+from pathlib import Path
+
+def update_task(tid, title, priority, due, daily):
+    tasks = Path.home() / "tasks.json"
+    rows = json.loads(tasks.read_text())
+    row = next(r for r in rows if r["id"] == tid)
+    row.update(title=title, priority=priority, due_time=due, is_daily=int(daily))
+    tasks.write_text(json.dumps(rows))
+""")
+    tasks = root / "tasks.json"
+    todos = [task(1, "整理交付说明", "P0", "18:00"), task(2, "完善侧栏折叠动效", "P1"),
+             task(3, "核对面板布局", "P1"), task(4, "同步设计规范", "P2", daily=True),
+             task(5, "更新工作记录", "P2")]
+    todos[-1]["status"] = "done"
+    tasks.write_text(json.dumps(todos))
+    sessions = [
+        dict(id=("codex:" if source=="codex" else "") + str(uuid.UUID(int=i+1)), source=source, task=title, status=status, workspace=ws,
+             updatedAt=time.time(), statusSince=time.time()-82, unread=status=="DONE")
+        for i, (source, title, status, ws) in enumerate([
+            ("codex","检查桌面面板的折叠与展开交互","RUNNING","Clawd Studio"),
+            ("antigravity","同步今日的设计稿与进度","BG_WAIT","Design"),
+            ("codex","补充使用说明和示例","DONE","Clawd Studio")])
+    ]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        subprocess.run([sys.argv[1], str(server.server_port)], check=True, timeout=45)
+        server.shutdown()
