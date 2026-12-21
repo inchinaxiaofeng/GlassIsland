@@ -5,12 +5,13 @@ final class HUD: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     weak var board: Board?
+    var hidePanel: () -> Void = {}
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard let board, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
             return super.performKeyEquivalent(with:event)
         }
         switch event.charactersIgnoringModifiers {
-        case "w": orderOut(nil)
+        case "w": hidePanel()
         case "q": NSApp.terminate(nil)
         case "n": board.edit()
         case "1": board.select(.sessions)
@@ -48,7 +49,9 @@ final class PanelApp: NSObject, NSApplicationDelegate {
     let board = Board()
     lazy var bridge = SharedIsland(self)
     private let glass = NSGlassEffectView()
-    private var visibilityObserver: Any?
+    // A window ordered out for Mail still owns the shared island.
+    private(set) var manuallyHidden = false
+    private var mailAnchor: NSRect?
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     private var anchor = NSPoint.zero
     private var dragging = false
@@ -92,9 +95,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         panel.contentView = glass
         board.toggleMail = { [weak self] in self?.bridge.toggleMail() }
         board.openingClawd = { [weak self] in self?.bridge.yieldMailIfNeeded() }
-        visibilityObserver = NotificationCenter.default.addObserver(forName:NSWindow.didChangeOcclusionStateNotification,object:panel,queue:.main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.bridge.publish() }
-        }
+        panel.hidePanel = { [weak self] in self?.hide() }
         board.layout = { [weak self] in self?.layout() }
         #if !TEST
         board.showEditor = { [weak self] in self?.panel.makeKeyAndOrderFront(nil) }
@@ -104,8 +105,8 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         board.drag = { [weak self] event in self?.drag(event) }
         anchor = defaultAnchor()
         #if TEST
-        layout()
         panel.alphaValue = 0
+        layout()
         runChecks()
         #else
         if let point = UserDefaults.standard.string(forKey:"islandAnchor") {
@@ -113,13 +114,12 @@ final class PanelApp: NSObject, NSApplicationDelegate {
             if NSScreen.screens.contains(where:{ $0.frame.contains(saved) }) { anchor = saved }
         }
         layout()
-        panel.orderFrontRegardless()
         bridge.start()
         Task {
             while !Task.isCancelled {
                 await board.tick()
                 await board.refresh()
-                try? await Task.sleep(for:.seconds(panel.isVisible || board.focus != nil ? 1 : 5))
+                try? await Task.sleep(for:.seconds(!manuallyHidden || board.focus != nil ? 1 : 5))
             }
         }
         #endif
@@ -145,7 +145,21 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         glass.layer?.masksToBounds = !raised
         let x = max(b.minX,min(anchor.x - size.width/2,b.maxX - size.width))
         let y = max(b.minY,min(anchor.y,b.maxY) - size.height)
-        let frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:size)
+        var frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:size)
+        let yielding = !manuallyHidden && !raised && board.mail?.expanded == true && !bridge.closingMail
+        if yielding {
+            // Freeze the last shared bar, including any active notice or timer.
+            // A first contact or a switch from expanded Clawd needs a fresh compact frame.
+            if mailAnchor == nil {
+                let hadBar = lastMode == .compact && panel.frame.width >= IslandMetrics.status + IslandMetrics.mail
+                mailAnchor = hadBar ? panel.frame : frame
+            }
+            if let mailAnchor { frame = mailAnchor }
+        } else {
+            mailAnchor = nil
+        }
+        let showPanel = !manuallyHidden && !yielding
+        if !showPanel && panel.isVisible { panel.orderOut(nil) }
         if panel.frame != frame {
             panel.setFrame(frame,display:true)
             if raised { panel.invalidateShadow() }
@@ -168,6 +182,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
             }
         }
         lastMode = board.mode
+        if showPanel && !panel.isVisible { panel.orderFrontRegardless() }
         bridge.publish()
     }
     private func drag(_ event:NSEvent) {
@@ -188,7 +203,6 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         layout()
     }
     func applicationWillTerminate(_ notification:Notification) {
-        if let visibilityObserver { NotificationCenter.default.removeObserver(visibilityObserver) }
         bridge.stop()
     }
     func applicationDidChangeScreenParameters(_ notification:Notification) {
@@ -203,16 +217,26 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         board.setMode(.compact)
         panel.resignKey()
     }
-    @objc func expand() { board.setMode(.expanded); panel.orderFrontRegardless() }
+    @objc func expand() {
+        manuallyHidden = false
+        board.setMode(.expanded)
+    }
     @objc func reset() {
         anchor = defaultAnchor()
         UserDefaults.standard.removeObject(forKey:"islandAnchor")
+        manuallyHidden = false
+        bridge.yieldMailIfNeeded()
         layout()
-        panel.orderFrontRegardless()
+    }
+    private func hide() {
+        manuallyHidden = true
+        layout()
     }
     @objc func toggle() {
-        if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
-        bridge.publish()
+        if !manuallyHidden { hide(); return }
+        manuallyHidden = false
+        bridge.yieldMailIfNeeded()
+        layout()
     }
     @objc func add() { expand(); board.edit() }
     @objc func browser() { NSWorkspace.shared.open(Service.base) }

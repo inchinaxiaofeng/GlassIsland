@@ -33,6 +33,7 @@ final class SharedIsland: NSObject {
     private var previousVisible = false
     private var previousExpanded = false
     private var suppressUntil: TimeInterval = 0
+    var closingMail: Bool { now < suppressUntil }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     #if TEST
@@ -69,13 +70,14 @@ final class SharedIsland: NSObject {
     func publish(force:Bool = false,exiting:Bool = false) {
         guard started, let app else { return }
         let frame = app.panel.frame
-        let visible = app.panel.isVisible && !exiting
+        let visible = !app.manuallyHidden && !exiting
         let expanded = app.board.mode != .compact
         guard force || frame != previousFrame || visible != previousVisible || expanded != previousExpanded else { return }
         previousFrame = frame
         previousVisible = visible
         previousExpanded = expanded
-        send(Self.hostName,["visible":visible,"expanded":expanded,"frame":NSStringFromRect(frame)])
+        send(Self.hostName,["visible":visible,"expanded":expanded,"frame":NSStringFromRect(frame),
+                            "mailReplacesIsland":true])
     }
     private func pulse() {
         expire(at:now)
@@ -84,6 +86,7 @@ final class SharedIsland: NSObject {
     func expire(at time:TimeInterval) {
         guard let received, time - received > 6, let app else { return }
         self.received = nil
+        suppressUntil = 0
         app.board.mail = nil
         app.layout()
     }
@@ -99,7 +102,7 @@ final class SharedIsland: NSObject {
         app.board.mail = next
         // An explicit request to reveal Clawd takes precedence over a stale
         // heartbeat from the other process while it is closing its window.
-        if next.expanded && prior?.expanded != true && app.panel.isVisible &&
+        if next.expanded && prior?.expanded != true && !app.manuallyHidden &&
            app.board.mode != .compact && time >= suppressUntil {
             app.fold()
         } else {
@@ -110,7 +113,7 @@ final class SharedIsland: NSObject {
         }
     }
     func toggleMail() {
-        guard let app, let mail = app.board.mail else { return }
+        guard let app, !app.manuallyHidden, let mail = app.board.mail else { return }
         if app.board.mode != .compact { app.fold() }
         command(show:!mail.expanded)
     }
@@ -122,7 +125,7 @@ final class SharedIsland: NSObject {
         guard let app else { return }
         suppressUntil = show ? 0 : now + 1.5
         publish(force:true)
-        send(Self.commandName,["target":"mail","action":show ? "show":"hide",
+        send(Self.commandName,["target":"mail","action":show ? "show":"hide","mailReplacesIsland":true,
                               "frame":NSStringFromRect(app.panel.frame)])
     }
 }
