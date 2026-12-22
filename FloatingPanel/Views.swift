@@ -32,20 +32,32 @@ private struct Handle: NSViewRepresentable {
     var click: () -> Void = {}
     final class Zone: NSView {
         var handle: Handle?
-        var down: NSEvent?
+        private var press: (point: NSPoint, offset: NSPoint)?
+        private var moving = false
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func resetCursorRects() { addCursorRect(bounds, cursor:.openHand) }
-        override func mouseDown(with event:NSEvent) { down = event }
+        override func mouseDown(with event:NSEvent) {
+            guard let window else { return }
+            let point = window.convertPoint(toScreen:event.locationInWindow)
+            let frame = window.frame
+            press = (point, NSPoint(x:point.x-frame.midX, y:point.y-frame.maxY))
+            moving = false
+        }
         override func mouseDragged(with event:NSEvent) {
-            guard let start = down else { return }
-            let a = start.locationInWindow, b = event.locationInWindow
-            guard hypot(a.x-b.x,a.y-b.y) > 3 else { return }
-            down = nil
-            handle?.board.drag(start)
+            guard let press, let window else { return }
+            let point = window.convertPoint(toScreen:event.locationInWindow)
+            guard moving || hypot(point.x-press.point.x,point.y-press.point.y) > 3 else { return }
+            moving = true
+            handle?.board.drag(point,press.offset,false)
         }
         override func mouseUp(with event:NSEvent) {
-            if down != nil { handle?.click() }
-            down = nil
+            defer { press = nil; moving = false }
+            guard let press, let window else { return }
+            if moving {
+                handle?.board.drag(window.convertPoint(toScreen:event.locationInWindow),press.offset,true)
+            } else {
+                handle?.click()
+            }
         }
     }
     func makeNSView(context:Context) -> Zone { Zone() }
@@ -140,8 +152,19 @@ private struct Island: View {
                             Divider().frame(height:16).allowsHitTesting(false)
                         }
                 }
+                if let relay = board.relay {
+                    Button { board.showRelay() } label: {
+                        HStack(spacing:5) {
+                            Image(systemName:"arrow.triangle.branch").foregroundStyle(mint)
+                            Text(relay.label).minimumScaleFactor(0.75)
+                        }.lineLimit(1).frame(width:IslandMetrics.relay,height:32).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .overlay(alignment:.leading) { Divider().frame(height:16).allowsHitTesting(false) }
+                        .help("展开 Relay 工作台")
+                        .accessibilityLabel("Relay，" + relay.label)
+                }
             }.frame(height:IslandMetrics.height)
-            if let text = board.notice, board.mail?.expanded != true {
+            if let text = board.notice, board.mail?.expanded != true, board.relay?.expanded != true {
                 Text(text).font(.system(size:11,weight:.medium)).lineLimit(1).truncationMode(.middle)
                     .padding(.horizontal,14).padding(.bottom,8)
                     .frame(maxWidth:.infinity)
@@ -270,9 +293,9 @@ private struct SessionTile: View {
                 }
             }.modifier(Tile(accent:session.waiting ? gold : session.unread == true ? coral.opacity(0.65) : nil))
         }.buttonStyle(.plain)
-         .help((session.target?.title ?? "打开此会话") + " · 右键查看更多操作")
+         .help((session.target?.title ?? "在 Antigravity 中打开") + " · 右键查看更多操作")
          .contextMenu {
-             Button(session.target?.title ?? "打开此会话") { Task { await board.jump(session) } }
+             Button(session.target?.title ?? "在 Antigravity 中打开") { Task { await board.jump(session) } }
                  .disabled(session.isCodex && session.link == nil)
              if let link = session.link {
                  Button("复制目标会话链接") {
@@ -292,7 +315,13 @@ private struct SessionTile: View {
                      NSPasteboard.general.setString(command,forType:.string)
                  }
              }
-             if let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
+             if !session.isCodex {
+                 Button("打开辅助功能设置") {
+                     if let page = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                         NSWorkspace.shared.open(page)
+                     }
+                 }
+             } else if let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
                  Button("切换到项目窗口") { Task { await board.focusProject(session) } }
              }
              Divider()

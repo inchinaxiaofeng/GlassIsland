@@ -42,6 +42,56 @@ final class FirstClick: NSHostingView<BoardView> {
     override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
 }
 
+// AppKit global coordinates can still be on-screen after a display change
+// while referring to a completely different location. Persist a relative anchor.
+struct IslandPlacement: Codable, Equatable {
+    struct Display {
+        let id: String
+        let visible: NSRect
+    }
+
+    static let key = "islandPlacement"
+    static let primary = IslandPlacement(display:nil, x:0.5, y:1)
+    let display: String?
+    let x: CGFloat
+    let y: CGFloat
+
+    @MainActor static func describe(_ screen: NSScreen) -> Display {
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        let uuid = number.flatMap { CGDisplayCreateUUIDFromDisplayID($0.uint32Value)?.takeRetainedValue() }
+        let id = uuid.map { CFUUIDCreateString(nil,$0) as String } ?? screen.localizedName
+        return Display(id:id,visible:screen.visibleFrame)
+    }
+
+    static func dragged(_ frame: NSRect, on screen: Display, primary: Bool, snap: Bool = true) -> Self {
+        let b = screen.visible.insetBy(dx:7,dy:7)
+        var x = (frame.midX - b.minX) / max(1,b.width)
+        var y = (frame.maxY - b.minY - IslandMetrics.height) / max(1,b.height - IslandMetrics.height)
+        if snap {
+            // A small correction is enough for deliberate centering. Top docking
+            // must not pull a horizontal adjustment back to the middle.
+            if abs(frame.midX - b.midX) < 6 { x = 0.5 }
+            if frame.minX < b.minX + 20 { x = 0 }
+            if frame.maxX > b.maxX - 20 { x = 1 }
+            if frame.maxY > b.maxY - 12 { y = 1 }
+            if frame.minY < b.minY + 20 { y = 0 }
+        }
+        if primary && x == 0.5 && y == 1 { return .primary }
+        return Self(display:screen.id,x:min(1,max(0,x)),y:min(1,max(0,y)))
+    }
+
+    func resolve(_ screens: [Display]) -> (bounds: NSRect, anchor: NSPoint)? {
+        guard let first = screens.first else { return nil }
+        let preferred = screens.first { $0.id == display }
+        let visible = (preferred ?? first).visible
+        let b = visible.insetBy(dx:7,dy:7)
+        let position = preferred == nil ? Self.primary : self
+        let anchor = NSPoint(x:b.minX + b.width * position.x,
+                             y:b.maxY - (1 - position.y) * (b.height - IslandMetrics.height))
+        return (visible.insetBy(dx:6,dy:6), anchor)
+    }
+}
+
 @MainActor
 final class PanelApp: NSObject, NSApplicationDelegate {
     let panel = HUD(contentRect:NSRect(x:0,y:0,width:IslandMetrics.status,height:IslandMetrics.height),styleMask:[.borderless,.nonactivatingPanel],
@@ -49,16 +99,12 @@ final class PanelApp: NSObject, NSApplicationDelegate {
     let board = Board()
     lazy var bridge = SharedIsland(self)
     private let glass = NSGlassEffectView()
-    // A window ordered out for Mail still owns the shared island.
+    // A window ordered out for a peer still owns the shared island.
     private(set) var manuallyHidden = false
-    private var mailAnchor: NSRect?
+    private var peerSize: NSSize?
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-    private var anchor = NSPoint.zero
-    private var dragging = false
+    private var placement = IslandPlacement.primary
     private var lastMode: Mode = .compact
-    private var screen: NSScreen {
-        NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.screens[0]
-    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         let menu = NSMenu()
         for (title, action) in [("显示 / 隐藏",#selector(toggle)),("展开面板",#selector(expand)),("收成灵动岛",#selector(fold)),
@@ -93,8 +139,12 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         #endif
         glass.contentView = root
         panel.contentView = glass
+        board.showRelay = { [weak self] in self?.bridge.showRelay() }
         board.toggleMail = { [weak self] in self?.bridge.toggleMail() }
-        board.openingClawd = { [weak self] in self?.bridge.yieldMailIfNeeded() }
+        board.openingClawd = { [weak self] in
+            self?.bridge.yieldMailIfNeeded()
+            self?.bridge.closeRelay()
+        }
         panel.hidePanel = { [weak self] in self?.hide() }
         board.layout = { [weak self] in self?.layout() }
         #if !TEST
@@ -102,16 +152,18 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         #endif
         board.dismiss = { [weak self] in self?.fold() }
         board.reposition = { [weak self] in self?.reset() }
-        board.drag = { [weak self] event in self?.drag(event) }
-        anchor = defaultAnchor()
+        board.drag = { [weak self] pointer,offset,finished in
+            self?.drag(pointer,offset:offset,finished:finished)
+        }
         #if TEST
         panel.alphaValue = 0
         layout()
         runChecks()
         #else
-        if let point = UserDefaults.standard.string(forKey:"islandAnchor") {
-            let saved = NSPointFromString(point)
-            if NSScreen.screens.contains(where:{ $0.frame.contains(saved) }) { anchor = saved }
+        // The old islandAnchor has no display identity or source dimensions.
+        if let data = UserDefaults.standard.data(forKey:IslandPlacement.key),
+           let saved = try? JSONDecoder().decode(IslandPlacement.self,from:data) {
+            placement = saved
         }
         layout()
         bridge.start()
@@ -125,14 +177,12 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    private func defaultAnchor() -> NSPoint {
-        let b = NSScreen.screens[0].visibleFrame
-        return NSPoint(x:b.midX,y:b.maxY-7)
+    func layout() {
+        layout(on:NSScreen.screens.map { IslandPlacement.describe($0) })
     }
 
-    func layout() {
-        guard !dragging else { return }
-        let b = screen.visibleFrame.insetBy(dx:6,dy:6)
+    func layout(on screens: [IslandPlacement.Display], publish: Bool = true) {
+        guard let (b,anchor) = placement.resolve(screens) else { return }
         let limit = min(630, b.height)
         if limit != board.maxHeight { board.maxHeight = limit }
         let size = board.size
@@ -143,21 +193,21 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         // The glass also draws a thin outer stroke, separate from NSWindow's shadow.
         glass.layer?.cornerRadius = raised ? 0 : glass.cornerRadius
         glass.layer?.masksToBounds = !raised
-        let x = max(b.minX,min(anchor.x - size.width/2,b.maxX - size.width))
-        let y = max(b.minY,min(anchor.y,b.maxY) - size.height)
-        var frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:size)
-        let yielding = !manuallyHidden && !raised && board.mail?.expanded == true && !bridge.closingMail
-        if yielding {
-            // Freeze the last shared bar, including any active notice or timer.
-            // A first contact or a switch from expanded Clawd needs a fresh compact frame.
-            if mailAnchor == nil {
-                let hadBar = lastMode == .compact && panel.frame.width >= IslandMetrics.status + IslandMetrics.mail
-                mailAnchor = hadBar ? panel.frame : frame
-            }
-            if let mailAnchor { frame = mailAnchor }
-        } else {
-            mailAnchor = nil
+        let peerExpanded = (board.mail?.expanded == true && !bridge.closingMail)
+            || (board.relay?.expanded == true && !bridge.closingRelay)
+        let yielding = !manuallyHidden && !raised && peerExpanded
+        // Freeze the bar size during handoff, but reproject its position on
+        // the current display so Mail and Relay never inherit a stale frame.
+        if !yielding {
+            peerSize = nil
+        } else if peerSize == nil {
+            let hadBar = lastMode == .compact && panel.frame.width >= IslandMetrics.status + IslandMetrics.mail
+            peerSize = hadBar ? panel.frame.size : size
         }
+        let frameSize = peerSize ?? size
+        let x = max(b.minX,min(anchor.x - frameSize.width/2,b.maxX - frameSize.width))
+        let y = max(b.minY,min(anchor.y,b.maxY) - frameSize.height)
+        let frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:frameSize)
         let showPanel = !manuallyHidden && !yielding
         if !showPanel && panel.isVisible { panel.orderOut(nil) }
         if panel.frame != frame {
@@ -183,30 +233,31 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         }
         lastMode = board.mode
         if showPanel && !panel.isVisible { panel.orderFrontRegardless() }
-        bridge.publish()
+        if publish { bridge.publish() }
     }
-    private func drag(_ event:NSEvent) {
-        dragging = true
-        panel.performDrag(with:event)
-        dragging = false
-        let b = (panel.screen ?? screen).visibleFrame.insetBy(dx:7,dy:7)
-        let f = panel.frame
-        var x = f.midX
-        var y = f.maxY
-        if abs(x - b.midX) < 32 { x = b.midX }
-        if f.minX < b.minX + 20 { x = b.minX + 1 }
-        if f.maxX > b.maxX - 20 { x = b.maxX - 1 }
-        if y > b.maxY - 26 { y = b.maxY }
-        if f.minY < b.minY + 20 { y = b.minY + 38 }
-        anchor = NSPoint(x:min(b.maxX,max(x,b.minX)),y:min(b.maxY,max(y,b.minY)))
-        UserDefaults.standard.set(NSStringFromPoint(anchor),forKey:"islandAnchor")
-        layout()
+    private func drag(_ pointer:NSPoint, offset:NSPoint, finished:Bool) {
+        // System window dragging can tile a panel at the menu bar. Track the
+        // pointer directly and keep its grab point relative to the top center.
+        let screens = NSScreen.screens
+        guard let first = screens.first else { return }
+        let screen = screens.first { NSMouseInRect(pointer,$0.frame,false) } ?? panel.screen ?? first
+        let target = IslandPlacement.describe(screen)
+        let size = panel.frame.size
+        let proposed = NSRect(x:pointer.x-offset.x-size.width/2, y:pointer.y-offset.y-size.height,
+                              width:size.width, height:size.height)
+        placement = .dragged(proposed,on:target,primary:screen == first,snap:finished)
+        #if !TEST
+        if finished {
+            UserDefaults.standard.set(try? JSONEncoder().encode(placement),forKey:IslandPlacement.key)
+        }
+        #endif
+        // Only the drop needs a new shared anchor, not every pointer sample.
+        layout(on:[target],publish:finished)
     }
     func applicationWillTerminate(_ notification:Notification) {
         bridge.stop()
     }
     func applicationDidChangeScreenParameters(_ notification:Notification) {
-        if !NSScreen.screens.contains(where:{ $0.frame.contains(anchor) }) { anchor = defaultAnchor() }
         layout()
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool {
@@ -222,7 +273,8 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         board.setMode(.expanded)
     }
     @objc func reset() {
-        anchor = defaultAnchor()
+        placement = .primary
+        UserDefaults.standard.removeObject(forKey:IslandPlacement.key)
         UserDefaults.standard.removeObject(forKey:"islandAnchor")
         manuallyHidden = false
         bridge.yieldMailIfNeeded()
@@ -230,6 +282,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
     }
     private func hide() {
         manuallyHidden = true
+        bridge.closeRelay()
         layout()
     }
     @objc func toggle() {

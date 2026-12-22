@@ -1,12 +1,12 @@
 # 共用一个灵动岛
 
-Clawd Float 管理位置、吸附和收起态。Agent Mail Float 保留自己的窗口和草稿。两个应用通过 macOS 用户会话内的 `DistributedNotificationCenter.default()` 交换状态，使用 `object: nil`、属性列表格式的 `userInfo` 和即时投递。
+Clawd Float 管理位置、吸附和收起态。Agent Mail Float 保留自己的窗口和草稿。各应用通过 macOS 用户会话内的 `DistributedNotificationCenter.default()` 交换状态，使用 `object: nil`、属性列表格式的 `userInfo` 和即时投递。
 
 | 通知名 | 发送者 | 字段 |
 |---|---|---|
 | `local.clawdstudio.island.host.v1` | Clawd | `frame` 为 AppKit 全局坐标的 `NSStringFromRect`，`visible`、`expanded` 为布尔值，`mailReplacesIsland` 为可选布尔值 |
 | `local.clawdstudio.island.mail.v1` | Agent Mail | `unread` 为非负整数，`expanded`、`online` 为布尔值 |
-| `local.clawdstudio.island.command.v1` | Clawd | `target` 固定为 `mail`，`action` 只允许 `show`、`hide`，`frame` 为收起后的岛坐标，`mailReplacesIsland` 为可选布尔值 |
+| `local.clawdstudio.island.command.v1` | Clawd | `target` 为 `mail` 或 `relay`，`action` 只允许 `show`、`hide`，`frame` 为收起后的岛坐标，`mailReplacesIsland` 为可选布尔值 |
 
 ## 窗口与消息
 
@@ -16,6 +16,12 @@ Clawd Float 管理位置、吸附和收起态。Agent Mail Float 保留自己的
 - 邮箱收起时恢复共享条。邮箱退出且未发送收起状态时，宿主在心跳超时后恢复单岛。手动隐藏宿主或退出时才发布 `visible: false`，收起和超时均不撤销手动隐藏。
 - 常驻计数占固定位置，超过 99 显示 99+。瞬时提示每项 3 秒，去重后最多另排 4 项，队列满时保留最新项。邮箱展开时不增加岛高度，避免遮挡或挪动邮箱。
 - 分布式通知对同一用户的其他进程可见，不能验证发送者。只传递显示状态和计数，不传邮件、任务内容、身份凭据或链接。通知不得触发读信、发信、确认、删除或任意命令。
-- 新接入的工具应复用宿主的位置和展开规则。增加入口时优先保持现有点击区稳定，次要入口放在展开视图中。当前版本提供 Clawd 和 Agent Mail 两个入口。
+- 新接入的工具应复用宿主的位置和展开规则。增加入口时优先保持现有点击区稳定，次要入口放在展开视图中。当前版本支持 Clawd、Agent Mail 和 Relay。
 
 运行 `./FloatingPanel/build.sh --test` 会在进程内模拟邮件状态和显隐请求，不发送真实跨进程通知，不连接用户邮箱。
+
+## Relay · 宿主 2.4.0，客户端 1.1.0
+
+宿主在原 host.v1 中附加 `relaySlot: true` 及 `exiting`。只有支持这一能力的宿主才可让 Relay 切换为共享模式。Relay 收到旧版宿主消息时保持独立。Relay 向 `local.clawdstudio.island.relay.v1` 发送 `visible`、`expanded` 两个布尔值、`calls`、`limit` 两个 0 至 500 的整数以及 `phase`。阶段限定为 idle、running、pausing、paused、stopping、stopped、done、error。主机只绘制一个 78 pt 的状态按钮，Relay 仍自行绘制展开面板。
+
+Relay 仅在最近 6 秒内收到可见且支持 Relay 的宿主心跳时，接受 command.v1 中发给 `relay` 的 show/hide。显隐命令不能传递工作台链接、业务请求或执行代码。共享时 Relay 展开占用宿主位置，收起时不再显示第二个浮窗。收到宿主退出消息或心跳中断时，Relay 恢复独立位置。宿主手动隐藏时只隐藏共享界面。Relay 主动隐藏、退出或断联时，宿主移除其入口。两侧继续独立处理邮箱心跳和 Relay 心跳。

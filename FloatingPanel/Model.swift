@@ -51,12 +51,9 @@ struct Session: Decodable, Identifiable, Equatable {
         return URL(string:"codex://threads/" + uuid)
     }
     var resumeCommand: String? {
-        guard let uuid = conversationID, isCodex || source == "antigravity" || source == nil else { return nil }
+        guard isCodex, conversationID != nil else { return nil }
         if case .terminal(let id) = target { return "codex resume " + id }
-        if isCodex { return target?.id.map { "codex resume " + $0 } }
-        let bundled = "/Applications/Gemini.app/Contents/Helpers/agy"
-        let agy = FileManager.default.isExecutableFile(atPath:bundled) ? bundled : "agy"
-        return agy + " --conversation " + uuid
+        return target?.id.map { "codex resume " + $0 }
     }
 }
 
@@ -109,6 +106,7 @@ enum IslandMetrics {
     static let status: CGFloat = 176
     static let mail: CGFloat = 62
     static let timer: CGFloat = 54
+    static let relay: CGFloat = 78
     static let height: CGFloat = 38
 }
 
@@ -209,9 +207,11 @@ final class Board: ObservableObject {
     @Published var maxHeight: CGFloat = 610
     #if TEST
     var openConversation: (URL) -> Bool = { _ in false }
-    var openAgent: (UUID) async throws -> UUID = { _ in throw Antigravity.Failure.unavailable }
+    var launchAgent: () async throws -> pid_t = { throw Antigravity.Failure.unavailable }
+    var selectAgent: (UUID, pid_t) async throws -> UUID? = { _, _ in nil }
     #else
-    var openAgent: (UUID) async throws -> UUID = { try await Antigravity.open($0) }
+    var launchAgent: () async throws -> pid_t = { try await Antigravity.launchStandalone() }
+    var selectAgent: (UUID, pid_t) async throws -> UUID? = { try await Antigravity.selectIfAllowed($0, pid:$1) }
     var openConversation: (URL) -> Bool = { url in
         let desktop = NSWorkspace.shared
         guard let handler = desktop.urlForApplication(toOpen:url),
@@ -222,12 +222,14 @@ final class Board: ObservableObject {
     var layout: () -> Void = {}
     var showEditor: () -> Void = {}
     var dismiss: () -> Void = {}
+    @Published var relay: RelayPresence?
+    var showRelay: () -> Void = {}
     @Published var mail: MailPresence?
     var toggleMail: () -> Void = {}
     var openingClawd: () -> Void = {}
     private var notices: [String] = []
     var reposition: () -> Void = {}
-    var drag: (NSEvent) -> Void = { _ in }
+    var drag: (_ pointer:NSPoint, _ offset:NSPoint, _ finished:Bool) -> Void = { _,_,_ in }
     private var messageTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var loading = false
@@ -255,7 +257,8 @@ final class Board: ObservableObject {
             // envelope stationary even during a completion announcement.
             let width = IslandMetrics.status + (mail == nil ? 0 : IslandMetrics.mail)
                 + (focus == nil ? 0 : IslandMetrics.timer)
-            return NSSize(width:width, height:notice == nil || mail?.expanded == true ? IslandMetrics.height : 60)
+                + (relay == nil ? 0 : IslandMetrics.relay)
+            return NSSize(width:width, height:notice == nil || mail?.expanded == true || relay?.expanded == true ? IslandMetrics.height : 60)
         }
         let rowHeight: Int
         if tab == .sessions {
@@ -397,6 +400,11 @@ final class Board: ObservableObject {
             deleteTarget = nil
         }
     }
+    private func foldAfterLaunch() {
+        messageTask?.cancel()
+        message = nil
+        dismiss()
+    }
     func jump(_ s: Session) async {
         guard !saving else { return }
         var parent = false
@@ -408,27 +416,32 @@ final class Board: ObservableObject {
                 hint("未能打开会话，请右键复制恢复命令")
                 return
             }
-        } else if !s.isCodex, s.source == "antigravity" || s.source == nil,
+            foldAfterLaunch()
+        } else if s.source == "antigravity" || s.source == nil,
                   let raw = s.conversationID, let id = UUID(uuidString:raw) {
             saving = true
             defer { saving = false }
+            let pid: pid_t
+            do { pid = try await launchAgent() }
+            catch {
+                hint("未能打开 Antigravity，请检查应用是否可用")
+                return
+            }
+            foldAfterLaunch()
             do {
-                let selected = try await openAgent(id)
+                guard let selected = try await selectAgent(id, pid) else { return }
                 parent = selected != id
             } catch let reason as Antigravity.Failure {
-                hint(reason.rawValue)
+                announce(reason.rawValue)
                 return
             } catch {
-                hint("未能打开 Antigravity，请右键复制恢复命令")
+                announce(Antigravity.Failure.unconfirmed.rawValue)
                 return
             }
         } else {
             hint("无法识别会话 ID")
             return
         }
-        messageTask?.cancel()
-        message = nil
-        dismiss()
         if case .project = s.target {
             announce("已请求打开同项目会话，原卡片保留未读")
             return

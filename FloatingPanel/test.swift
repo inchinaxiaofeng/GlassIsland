@@ -25,6 +25,28 @@ extension PanelApp {
                     context:nil,eventNumber:0,clickCount:type == .mouseMoved ? 0 : 1,pressure:0)!
                 panel.sendEvent(event)
             }
+            // Reproduce a laptop anchor that is technically still on the new main screen.
+            typealias Display = IslandPlacement.Display
+            let laptop = Display(id:"laptop",visible:NSRect(x:0,y:0,width:1470,height:923))
+            let wide = Display(id:"wide",visible:NSRect(x:0,y:63,width:2048,height:1059))
+            let portrait = Display(id:"portrait",visible:NSRect(x:-1152,y:512,width:1152,height:2048))
+            let top = IslandPlacement.dragged(NSRect(x:577,y:878,width:316,height:38),on:laptop,primary:true)
+            verify(top == .primary && top.resolve([laptop])?.anchor == NSPoint(x:735,y:916),"top snap follows primary")
+            verify(top.resolve([wide,portrait])?.anchor == NSPoint(x:1024,y:1115),"recenter when old anchor remains on-screen")
+            verify(top.resolve([portrait,wide])?.anchor == NSPoint(x:-576,y:2553),"primary swap with negative origin")
+            verify(top.resolve([]) == nil,"allow empty display list during reconnect")
+            let pinned = IslandPlacement.dragged(NSRect(x:-734,y:2515,width:316,height:38),on:portrait,primary:false)
+            let saved = try! JSONEncoder().encode(pinned)
+            let restored = try! JSONDecoder().decode(IslandPlacement.self,from:saved)
+            verify(restored.resolve([wide])?.anchor == NSPoint(x:1024,y:1115),"disconnected secondary falls back to primary")
+            let moved = Display(id:"portrait",visible:NSRect(x:2048,y:-240,width:900,height:1600))
+            verify(restored.resolve([wide,moved])?.anchor == NSPoint(x:2498,y:1353),"reconnected screen restores pinned location after scale and origin change")
+            let free = IslandPlacement.dragged(NSRect(x:290,y:400,width:316,height:38),on:wide,primary:true)
+            let changed = Display(id:"wide",visible:NSRect(x:100,y:0,width:1031,height:555.5))
+            let scaled = free.resolve([changed])!.anchor
+            verify(abs(scaled.x-327.5) < 0.01 && abs(scaled.y-210) < 0.01,"custom position scales relative to visible area")
+            let edge = IslandPlacement.dragged(NSRect(x:1732,y:63,width:316,height:38),on:wide,primary:true)
+            verify(edge.resolve([changed])?.anchor == NSPoint(x:1124,y:45),"right and bottom snap survive resize")
             panel.orderFrontRegardless()
             await board.refresh()
             verify(board.online == true && board.state.running == 2 && board.state.unread == 1 && board.state.remaining == 4,"read state")
@@ -41,6 +63,84 @@ extension PanelApp {
             bridge.receive(["expanded":false,"unread":3,"online":true],at:1)
             verify(panel.frame.width == 238 && board.mail?.unread == 3,"shared slots")
             await capture("shared")
+            let idleRelay:[String:Any] = ["visible":true,"expanded":false,"phase":"idle","calls":0,"limit":0]
+            let busyRelay:[String:Any] = ["visible":true,"expanded":false,"phase":"running","calls":4,"limit":7]
+            var openRelay = busyRelay
+            openRelay["expanded"] = true
+            bridge.receiveRelay(["visible":true,"expanded":false,"phase":"running","calls":9,"limit":7],at:1)
+            verify(board.relay == nil,"invalid Relay counters ignored")
+            bridge.receiveRelay(idleRelay,at:1)
+            verify(panel.frame.width == 316 && board.relay?.label == "Relay","separate Relay slot on shared bar")
+            await capture("relay-idle")
+            // Exercise the actual handle, including multiple drag events after
+            // the window has moved. All coordinates here are AppKit screen points.
+            @MainActor func dragBar(to topCenter:NSPoint) {
+                let grab = NSPoint(x:32,y:19)
+                let from = panel.convertPoint(toScreen:grab)
+                let end = NSPoint(x:topCenter.x+grab.x-panel.frame.width/2,y:topCenter.y-19)
+                mouse(.leftMouseDown,at:grab)
+                let midway = NSPoint(x:(from.x+end.x)/2,y:(from.y+end.y)/2)
+                mouse(.leftMouseDragged,at:panel.convertPoint(fromScreen:midway))
+                mouse(.leftMouseDragged,at:panel.convertPoint(fromScreen:end))
+                mouse(.leftMouseUp,at:panel.convertPoint(fromScreen:end))
+            }
+            let display = NSScreen.screens[0]
+            let centerX = display.visibleFrame.midX.rounded()
+            let topY = (display.visibleFrame.maxY-7).rounded()
+            let menuY = display.frame.maxY-1
+            dragBar(to:NSPoint(x:centerX,y:display.visibleFrame.midY.rounded()+19))
+            verify(panel.frame.midY == display.visibleFrame.midY.rounded() && board.mode == .compact,
+                   "drag from top to center without clicking")
+            let beforeDrop = bridge.events.count
+            dragBar(to:NSPoint(x:centerX+105,y:menuY+19))
+            verify(bridge.events.count == beforeDrop+1,"only publish the final drag position")
+            verify(panel.frame.maxY == topY && panel.frame.midX == centerX+105,
+                   "menu bar drop docks at release X not middle of screen")
+            dragBar(to:NSPoint(x:centerX+16,y:menuY+19))
+            verify(panel.frame.maxY == topY && panel.frame.midX == centerX+16,
+                   "slide along top inside old center snap threshold")
+            dragBar(to:NSPoint(x:centerX-60,y:topY-33))
+            verify(panel.frame.midX == centerX-60 && panel.frame.maxY == topY-33,
+                   "drag away after menu bar docking")
+            dragBar(to:NSPoint(x:centerX,y:menuY+19))
+            verify(panel.frame.maxY == topY && panel.frame.midX == centerX &&
+                   bridge.events.last?.1["frame"] as? String == NSStringFromRect(panel.frame),
+                   "return to top center and publish corrected anchor")
+            bridge.receiveRelay(busyRelay,at:1)
+            verify(panel.frame.width == 316 && board.relay?.label == "4/7","stable Relay slot during task")
+            await capture("relay-progress")
+            let branchPoint = NSPoint(x:panel.frame.width-39,y:19)
+            mouse(.leftMouseDown,at:branchPoint)
+            mouse(.leftMouseUp,at:branchPoint)
+            await pause()
+            verify(bridge.events.last?.1["target"] as? String == "relay" &&
+                   bridge.events.last?.1["action"] as? String == "show","Relay slot requests its own window")
+            let oldFrame = panel.frame
+            bridge.receiveRelay(openRelay,at:2)
+            verify(!panel.isVisible && panel.frame == oldFrame && board.mode == .compact,"Relay takes over host anchor")
+            layout(on:[laptop])
+            verify(!panel.isVisible && panel.frame.midX == 735 && panel.frame.maxY == 916,"Relay keeps anchor on simulated laptop")
+            layout(on:[wide,portrait])
+            verify(!panel.isVisible && panel.frame.midX == 1024 && panel.frame.maxY == 1115 &&
+                bridge.events.last?.1["frame"] as? String == NSStringFromRect(panel.frame) &&
+                bridge.events.last?.1["visible"] as? Bool == true,"Relay gets updated frame while host yields")
+            layout()
+            bridge.receiveRelay(busyRelay,at:3)
+            verify(panel.isVisible && panel.frame == oldFrame,"Relay returns bar on fold")
+            bridge.receiveRelay(openRelay,at:4)
+            expand()
+            verify(panel.isVisible && board.mode == .expanded &&
+                bridge.events.contains { $0.1["target"] as? String == "relay" && $0.1["action"] as? String == "hide" },
+                "host panel closes Relay")
+            bridge.receiveRelay(idleRelay,at:5)
+            fold()
+            bridge.receive(["expanded":false,"unread":3,"online":true],at:10)
+            bridge.expire(at:12)
+            verify(board.relay == nil && board.mail != nil && panel.frame.width == 238,"Relay expiry leaves mail attached")
+            bridge.receiveRelay(idleRelay,at:13)
+            bridge.receiveRelay(["visible":false],at:14)
+            verify(board.relay == nil && panel.frame.width == 238,"Relay quit releases its slot")
+            await pause()
             mouse(.mouseMoved,at:NSPoint(x:panel.frame.width-30,y:19))
             await pause()
             verify(board.mode == .compact, "envelope hover stays compact")
@@ -319,7 +419,11 @@ extension PanelApp {
             await capture("jump")
             opened = nil
             var agentOpened: UUID?
-            board.openAgent = { id in agentOpened = id; return root }
+            board.launchAgent = { 123 }
+            board.selectAgent = { [unowned board = self.board] id, pid in
+                if board.mode == .compact && pid == 123 { agentOpened = id }
+                return root
+            }
             let secondRow = NSPoint(x:115, y:panel.frame.height-138)
             mouse(.leftMouseDown,at:secondRow)
             mouse(.leftMouseUp,at:secondRow)
@@ -327,15 +431,37 @@ extension PanelApp {
             verify(agentOpened == agentID && opened == nil && board.mode == .compact,"click agent card without opening Gemini chat URL")
             board.advanceNotice()
             board.select(.sessions)
-            board.openAgent = { _ in throw Antigravity.Failure.unconfirmed }
             var unread = agy
             unread.unread = true
+            board.state.sessions[1] = unread
+            board.launchAgent = { throw Antigravity.Failure.unavailable }
             await board.jump(unread)
-            verify(board.mode == .expanded && !board.saving && board.message == Antigravity.Failure.unconfirmed.rawValue,"unconfirmed jump keeps panel open")
-            board.openAgent = { _ in throw Antigravity.Failure.permission }
+            verify(board.mode == .expanded && !board.saving && board.message != nil, "failed app launch keeps panel open")
+            var actions: [String] = []
+            board.launchAgent = { actions.append("launch"); return 123 }
+            board.selectAgent = { [unowned board = self.board] id, pid in
+                try await Antigravity.selectIfAllowed(id, pid:pid, trusted: {
+                    actions.append(board.mode == .compact ? "folded" : "expanded")
+                    return false
+                })
+            }
             await board.jump(unread)
-            verify(board.mode == .expanded && board.message == Antigravity.Failure.permission.rawValue,"permission required without false success")
-            verify(agy.resumeCommand?.hasSuffix(" --conversation 00000000-0000-0000-0000-000000000002") == true,"CLI recovery uses the same ID")
+            verify(actions == ["launch","folded"] && board.message == nil && board.notice == nil,
+                   "fold on activation before optional navigation and clear old errors")
+            board.select(.sessions)
+            await board.jump(unread)
+            verify(actions == ["launch","folded","launch","folded"] && board.mode == .compact &&
+                   board.message == nil && board.notice == nil, "repeat clicks fold silently without permission")
+            verify(board.state.sessions.first(where: { $0.id == agy.id })?.unread == true && !board.saving,
+                   "app activation alone does not send a read acknowledgement")
+            board.select(.sessions)
+            board.selectAgent = { _, _ in throw Antigravity.Failure.unconfirmed }
+            await board.jump(unread)
+            verify(board.mode == .compact && !board.saving && board.notice == Antigravity.Failure.unconfirmed.rawValue,
+                   "unconfirmed selection never reopens the panel")
+            board.advanceNotice()
+            verify(agy.resumeCommand == nil,"no Gemini CLI fallback for standalone sessions")
+            verify(Antigravity.bundleID == "com.google.antigravity","standalone desktop bundle only")
             fold()
             board.state.sessions = (1...101).map { Session(id:String($0),status:"RUNNING",unread:true) }
             board.state.todos = (1...101).map {

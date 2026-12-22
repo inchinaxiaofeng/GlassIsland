@@ -19,9 +19,50 @@ struct MailPresence: Equatable {
     }
 }
 
+// Relay owns its own panel. No job ID, model name, prompt or control request
+// is accepted over distributed notifications.
+struct RelayPresence: Equatable {
+    let expanded: Bool
+    let phase: String
+    let calls: Int
+    let limit: Int
+    var label: String {
+        switch phase {
+        case "running": return limit > 0 ? String(calls) + "/" + String(limit) : "准备中"
+        case "pausing": return "暂停中"
+        case "paused": return "已暂停"
+        case "stopping": return "停止中"
+        case "stopped": return "已停止"
+        case "done": return "已完成"
+        case "error": return "出错"
+        default: return "Relay"
+        }
+    }
+    init?(_ info: [AnyHashable:Any]) {
+        func count(_ key:String) -> Int? {
+            guard let n = info[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  let v = n as? Int, (0...500).contains(v) else { return nil }
+            return v
+        }
+        guard let e = info["expanded"] as? NSNumber, CFGetTypeID(e) == CFBooleanGetTypeID(),
+              let p = info["phase"] as? String,
+              ["idle","running","pausing","paused","stopping","stopped","done","error"].contains(p),
+              let c = count("calls"), let l = count("limit"), c <= l else { return nil }
+        expanded = e.boolValue
+        phase = p
+        calls = c
+        limit = l
+    }
+}
+
 @MainActor
 final class SharedIsland: NSObject {
     static let hostName = Notification.Name("local.clawdstudio.island.host.v1")
+    static let relayName = Notification.Name("local.clawdstudio.island.relay.v1")
+    private var relaySeen: TimeInterval?
+    private var relaySuppress: TimeInterval = 0
+    private var relayPending: Task<Void,Never>?
+    var closingRelay: Bool { now < relaySuppress }
     static let mailName = Notification.Name("local.clawdstudio.island.mail.v1")
     static let commandName = Notification.Name("local.clawdstudio.island.command.v1")
     private let center = DistributedNotificationCenter.default()
@@ -47,6 +88,7 @@ final class SharedIsland: NSObject {
         started = true
         #if !TEST
         center.addObserver(self,selector:#selector(arrived(_:)),name:Self.mailName,object:nil,suspensionBehavior:.deliverImmediately)
+        center.addObserver(self,selector:#selector(relayArrived(_:)),name:Self.relayName,object:nil,suspensionBehavior:.deliverImmediately)
         let heartbeat = Timer(timeInterval:2,repeats:true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pulse() }
         }
@@ -57,6 +99,7 @@ final class SharedIsland: NSObject {
     }
     func stop() {
         pendingShow?.cancel()
+        relayPending?.cancel()
         timer?.invalidate()
         center.removeObserver(self)
         publish(force:true,exiting:true)
@@ -79,18 +122,74 @@ final class SharedIsland: NSObject {
         previousVisible = visible
         previousExpanded = expanded
         send(Self.hostName,["visible":visible,"expanded":expanded,"frame":NSStringFromRect(frame),
-                            "mailReplacesIsland":true])
+                            "mailReplacesIsland":true,"relaySlot":true,"exiting":exiting])
     }
     private func pulse() {
         expire(at:now)
         publish(force:true)
     }
     func expire(at time:TimeInterval) {
+        if let relaySeen, time - relaySeen > 6 { removeRelay() }
         guard let received, time - received > 6, let app else { return }
         self.received = nil
         suppressUntil = 0
         app.board.mail = nil
         app.layout()
+    }
+    private func removeRelay() {
+        relaySeen = nil
+        relaySuppress = 0
+        relayPending?.cancel()
+        relayPending = nil
+        if let app, app.board.relay != nil {
+            app.board.relay = nil
+            app.layout()
+        }
+    }
+    @objc private func relayArrived(_ note:Notification) {
+        if let info = note.userInfo { receiveRelay(info,at:now) }
+    }
+    func receiveRelay(_ info:[AnyHashable:Any], at time:TimeInterval) {
+        guard let app, let visible = info["visible"] as? NSNumber,
+              CFGetTypeID(visible) == CFBooleanGetTypeID() else { return }
+        guard visible.boolValue else { removeRelay(); return }
+        guard let next = RelayPresence(info) else { return }
+        relaySeen = time
+        let prior = app.board.relay
+        if next.expanded { relayPending?.cancel(); relayPending = nil }
+        guard prior != next else { return }
+        app.board.relay = next
+        if next.expanded && prior?.expanded != true && time >= relaySuppress {
+            if app.manuallyHidden { closeRelay() }
+            else {
+                yieldMailIfNeeded()
+                if app.board.mode == .expanded { app.fold() }
+            }
+        }
+        app.layout()
+    }
+    func showRelay() {
+        guard let app, !app.manuallyHidden, app.board.relay != nil else { return }
+        yieldMailIfNeeded()
+        if app.board.mode == .expanded { app.fold() }
+        relaySuppress = 0
+        relayPending?.cancel()
+        relayPending = Task { [weak self] in
+            try? await Task.sleep(for:.seconds(2.5))
+            guard !Task.isCancelled, let self, let app = self.app,
+                  app.board.relay?.expanded != true else { return }
+            self.relayPending = nil
+            app.board.feedback("Relay 未响应，请检查 Relay.app")
+        }
+        publish(force:true)
+        send(Self.commandName,["target":"relay","action":"show","frame":NSStringFromRect(app.panel.frame)])
+    }
+    func closeRelay() {
+        guard let app, app.board.relay?.expanded == true || relayPending != nil else { return }
+        relayPending?.cancel()
+        relayPending = nil
+        relaySuppress = now + 1.5
+        send(Self.commandName,["target":"relay","action":"hide","frame":NSStringFromRect(app.panel.frame)])
     }
     @objc private func arrived(_ note:Notification) {
         guard let info = note.userInfo else { return }
@@ -103,6 +202,7 @@ final class SharedIsland: NSObject {
         let prior = app.board.mail
         guard next != prior else { return }
         app.board.mail = next
+        if next.expanded && prior?.expanded != true && time >= suppressUntil { closeRelay() }
         // An explicit request to reveal Clawd takes precedence over a stale
         // heartbeat from the other process while it is closing its window.
         if next.expanded && prior?.expanded != true && !app.manuallyHidden &&
@@ -117,6 +217,7 @@ final class SharedIsland: NSObject {
     }
     func toggleMail() {
         guard let app, !app.manuallyHidden, let mail = app.board.mail else { return }
+        closeRelay()
         let fromPanel = app.board.mode != .compact
         if fromPanel { app.fold() }
         let show = fromPanel || !mail.expanded

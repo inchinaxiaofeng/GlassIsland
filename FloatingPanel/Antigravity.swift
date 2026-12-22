@@ -2,13 +2,11 @@ import AppKit
 import ApplicationServices
 import SQLite3
 
-/// Gemini's regular chats and its Antigravity view use different ID spaces.
 /// Follow only the application's own sidebar links, never a constructed chat URL.
 enum Antigravity {
     enum Failure: String, Error {
-        case permission = "请在系统设置的辅助功能中允许 Clawd Float"
-        case unavailable = "未能打开 Gemini 的 Antigravity 视图"
-        case missing = "侧栏未找到此会话，请展开项目或右键复制恢复命令"
+        case unavailable = "无法连接 Antigravity，请检查安装或登录"
+        case missing = "请在 Antigravity 侧栏展开对应项目后重试"
         case unconfirmed = "未能确认会话切换，已保留未读状态"
     }
 
@@ -60,29 +58,28 @@ enum Antigravity {
         let value = attribute(node,"AXURL")
         return (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
     }
-    private static func webArea(_ node: AXUIElement, depth: Int = 7) -> AXUIElement? {
-        guard depth > 0 else { return nil }
-        let role = attribute(node,"AXRole") as? String
-        if role == "AXWebArea" { return node }
-        guard ["AXWindow","AXGroup","AXScrollArea","AXSplitGroup"].contains(role ?? "") else { return nil }
-        for child in children(node).prefix(10) {
-            if let web = webArea(child,depth:depth-1) { return web }
+    // Electron has a data: shell and a separate loopback hub. Ignore the
+    // shell and never descend into a web page nested inside the hub.
+    private static func hub(_ node: AXUIElement, depth: Int = 14) -> (AXUIElement, URL)? {
+        guard depth > 0, let role = attribute(node,"AXRole") as? String else { return nil }
+        if role == "AXWebArea" {
+            guard let page = address(node), page.scheme == "http", page.host == "127.0.0.1",
+                  page.port != nil, page.user == nil, page.password == nil else { return nil }
+            return (node,page)
+        }
+        guard ["AXWindow","AXGroup","AXScrollArea","AXSplitGroup"].contains(role) else { return nil }
+        for child in children(node).prefix(12) {
+            if let result = hub(child,depth:depth-1) { return result }
         }
         return nil
     }
-    private static func toolbarButton(_ window: AXUIElement, _ name: String) -> AXUIElement? {
-        for toolbar in children(window) where attribute(toolbar,"AXRole") as? String == "AXToolbar" {
-            for button in children(toolbar) where attribute(button,"AXIdentifier") as? String == name {
-                return button
-            }
-        }
-        return nil
-    }
-    // Only traverse the sidebar. No AXTitle, AXValue or message content is read.
-    private static func find(_ wanted: UUID, in node: AXUIElement, page: URL, depth: Int = 6) -> AXUIElement? {
+
+    // Only inspect link URLs in the navigation pane. Conversation text and
+    // sidebar titles are unnecessary, including for identically named projects.
+    private static func find(_ wanted: UUID, in node: AXUIElement, page: URL, depth: Int = 26) -> AXUIElement? {
         let role = attribute(node,"AXRole") as? String
         if role == "AXLink", let link = address(node), conversation(link,on:page) == wanted { return node }
-        guard depth > 0, role == "AXGroup" || role == "AXList" else { return nil }
+        guard depth > 0, ["AXGroup","AXList","AXScrollArea","AXLandmarkNavigation"].contains(role ?? "") else { return nil }
         for item in children(node) {
             if let hit = find(wanted,in:item,page:page,depth:depth-1) { return hit }
         }
@@ -91,53 +88,61 @@ enum Antigravity {
 
     static func select(pid: pid_t, target: UUID) async throws {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.8)
-        var switched = false
+        AXUIElementSetMessagingTimeout(app,0.8)
+        // Electron lazily creates its accessibility tree.
+        AXUIElementSetAttributeValue(app,"AXManualAccessibility" as CFString,kCFBooleanTrue)
         var pressed = false
-        var attempts = 0
-        for _ in 0..<32 {
+        var sawHub = false
+        for attempt in 0..<40 {
             try Task.checkCancellation()
-            if let window = (attribute(app,"AXWindows") as? [AXUIElement])?.first {
-                if let toggle = toolbarButton(window,"codeModeSwitcherButton") {
-                    if !switched && !pressed {
-                        guard AXUIElementPerformAction(toggle,kAXPressAction as CFString) == .success else {
-                            throw Failure.unavailable
-                        }
-                        switched = true
-                    }
-                } else if toolbarButton(window,"codeModeExitButton") != nil,
-                          let web = webArea(window), let page = address(web),
-                          page.scheme == "http", page.host == "127.0.0.1", page.port != nil {
-                    if conversation(page,on:page) == target { return }
-                    if !pressed, let sidebar = children(web).first {
-                        attempts += 1
-                        if let row = find(target,in:sidebar,page:page) {
-                            guard AXUIElementPerformAction(row,kAXPressAction as CFString) == .success else {
-                                throw Failure.unconfirmed
-                            }
-                            pressed = true
-                        } else if attempts >= 5 { throw Failure.missing }
-                    }
+            let windows = attribute(app,"AXWindows") as? [AXUIElement] ?? []
+            for window in windows {
+                guard let (web,page) = hub(window) else { continue }
+                sawHub = true
+                if conversation(page,on:page) == target {
+                    if windows.count > 1 { AXUIElementPerformAction(window,kAXRaiseAction as CFString) }
+                    return
                 }
+                guard !pressed, attempt % 3 == 0, let root = children(web).first,
+                      let pane = children(root).first,
+                      let link = find(target,in:pane,page:page) else { continue }
+                if windows.count > 1 { AXUIElementPerformAction(window,kAXRaiseAction as CFString) }
+                guard AXUIElementPerformAction(link,kAXPressAction as CFString) == .success else {
+                    throw Failure.unconfirmed
+                }
+                pressed = true
             }
+            if !pressed && sawHub && attempt >= 12 { throw Failure.missing }
             try await Task.sleep(for:.milliseconds(150))
         }
         throw pressed ? Failure.unconfirmed : Failure.unavailable
     }
 
-    @MainActor static func open(_ id: UUID) async throws -> UUID {
-        guard let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.google.GeminiMacOS") else {
+    static let bundleID = "com.google.antigravity"
+
+    @MainActor static func launchStandalone() async throws -> pid_t {
+        let desktop = NSWorkspace.shared
+        let standard = URL(fileURLWithPath:"/Applications/Antigravity.app",isDirectory:true)
+        let installed = Bundle(url:standard)?.bundleIdentifier == bundleID
+            ? standard : desktop.urlForApplication(withBundleIdentifier:bundleID)
+        guard let installed, Bundle(url:installed)?.bundleIdentifier == bundleID else {
             throw Failure.unavailable
-        }
-        guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary) else {
-            throw Failure.permission
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        let client = try await NSWorkspace.shared.openApplication(at:installed,configuration:configuration)
+        let client = try await desktop.openApplication(at:installed,configuration:configuration)
+        guard client.bundleIdentifier == bundleID else { throw Failure.unavailable }
+        return client.processIdentifier
+    }
+
+    // Activation succeeds independently of optional sidebar navigation.
+    // A nil result means the visible conversation could not be verified.
+    @MainActor static func selectIfAllowed(_ id: UUID, pid: pid_t,
+                                          trusted: @MainActor () -> Bool = { AXIsProcessTrusted() }) async throws -> UUID? {
+        guard trusted() else { return nil }
         let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/conversation_summaries.db")
         let target = rootID(id,database:database)
-        try await select(pid:client.processIdentifier,target:target)
+        try await select(pid:pid,target:target)
         return target
     }
 }
