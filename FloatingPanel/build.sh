@@ -5,32 +5,60 @@ if [[ "$(uname -s)" != Darwin ]]; then
     echo "Clawd Float requires macOS." >&2
     exit 1
 fi
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --test ) ]]; then
-    echo "Usage: $0 [--test]" >&2
-    exit 2
-fi
+usage() {
+    echo "Usage: $0 [--package | --test | --release]"
+    echo "Default: --package (ad hoc preview). Only --release uses the signing key."
+}
+if (( $# > 1 )); then usage >&2; exit 2; fi
+mode=--package
+if (( $# == 1 )); then mode=$1; fi
+case "$mode" in
+    --package|--test) ;;
+    --release)
+        cert="$HOME/.config/clawd-studio/signing/clawd-float.cer"
+        [[ -r "$cert" ]] || { echo "Missing Clawd Float certificate: $cert" >&2; exit 1; }
+        fingerprint=$(/usr/bin/openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha1)
+        identity=$(printf '%s' "${fingerprint#*=}" | tr -d :)
+        [[ "$identity" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Invalid signing identity" >&2; exit 1; }
+        ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
 temp=$(mktemp -d)
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$temp"' EXIT
-build="$temp/Clawd Float.app"
+name="Clawd Float"
+if [[ "$mode" == --package ]]; then name="Clawd Float Preview"; fi
+build="$temp/$name.app"
 mkdir -p "$build/Contents/MacOS"
 cp Info.plist "$build/Contents/"
 opts=(-O)
-if [[ "${1:-}" == "--test" ]]; then
+if [[ "$mode" == --test ]]; then
     opts=(-D TEST test.swift)
     plutil -replace CFBundleIdentifier -string local.clawdstudio.float.tests "$build/Contents/Info.plist"
+elif [[ "$mode" == --package ]]; then
+    plutil -replace CFBundleIdentifier -string local.clawdstudio.float.preview "$build/Contents/Info.plist"
+    plutil -replace CFBundleName -string "$name" "$build/Contents/Info.plist"
+elif [[ "$(plutil -extract CFBundleIdentifier raw "$build/Contents/Info.plist")" != local.clawdstudio.float ]]; then
+    echo "Unexpected Clawd Float bundle identifier" >&2
+    exit 1
 fi
 swiftc main.swift Model.swift Views.swift SharedIsland.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/ClawdFloat"
-codesign --force --sign - "$build"
-codesign --verify --strict "$build"
-if [[ "${1:-}" == "--test" ]]; then
+# No implicit keychain access and no ad hoc fallback for a release.
+if [[ "$mode" == --release ]]; then
+    /usr/bin/codesign --force --timestamp=none --sign "$identity" "$build"
+    requirement="identifier \"local.clawdstudio.float\" and certificate leaf = H\"$identity\""
+    /usr/bin/codesign --verify --strict -R="$requirement" "$build"
+else
+    /usr/bin/codesign --force --sign - "$build"
+    /usr/bin/codesign --verify --strict "$build"
+fi
+if [[ "$mode" == --test ]]; then
     python3 -IB fixture.py "$build/Contents/MacOS/ClawdFloat"
 else
-    if [[ -e "../Clawd Float.app" ]]; then
-        [[ -f "../Clawd Float.app/Contents/MacOS/ClawdFloat" && ! -L "../Clawd Float.app" ]] || exit 1
-        mv "../Clawd Float.app" "$temp/previous.app"
-    fi
-    if ! mv "$build" "../Clawd Float.app"; then
-        [[ ! -e "$temp/previous.app" ]] || mv "$temp/previous.app" "../Clawd Float.app"
-        exit 1
-    fi
+    # Packaging never replaces an existing bundle or deploys into ClawdKit.
+    cd ..
+    mkdir -p .build
+    out=$(mktemp -d "$PWD/.build/${mode#--}.XXXXXXXX")
+    mv "$build" "$out/"
+    printf '%s\n' "$out/$name.app"
 fi
