@@ -204,6 +204,17 @@ final class Board: ObservableObject {
     @Published var focus: Focus?
     @Published var message: String?
     @Published var notice: String?
+    struct Highlight: Equatable {
+        enum Source { case session, mail }
+        let source: Source
+        let id = UUID()
+    }
+    @Published private(set) var highlight: Highlight?
+
+    func signal(_ source: Highlight.Source) {
+        guard mode == .compact, mail?.expanded != true, relay?.expanded != true else { return }
+        highlight = Highlight(source:source)
+    }
     @Published var maxHeight: CGFloat = 610
     #if TEST
     var openConversation: (URL) -> Bool = { _ in false }
@@ -329,16 +340,24 @@ final class Board: ObservableObject {
         if notices.isEmpty { layout() } else { announce(notices.removeFirst()) }
     }
     func apply(_ next: Snapshot) {
+        // Coalesce transitions in one snapshot, including a new unread replacing
+        // an old one without changing the count. Initial load is only a baseline.
+        var attention = false
         for pending in next.sessions where pending.waiting && !state.sessions.contains(where:{ $0.id == pending.id && $0.waiting }) {
+            attention = true
             announce("\(pending.project.isEmpty ? pending.client : pending.project) · \(pending.label)")
         }
         for finished in next.sessions.filter({ s in
             (s.status == "DONE" || s.status == "ERROR") &&
             state.sessions.contains(where: { $0.id == s.id && ($0.active || $0.waiting) })
         }) {
+            attention = true
             announce("\(finished.client) · \(finished.project) \(finished.label)")
         }
         if next != state {
+            if online == true && (attention || next.sessions.contains(where: { item in
+                item.unread == true && !state.sessions.contains { $0.id == item.id && $0.unread == true }
+            })) { signal(.session) }
             state = next
             if let f = focus, !next.todos.contains(where: { $0.id == f.id }) { focus = nil }
             layout()

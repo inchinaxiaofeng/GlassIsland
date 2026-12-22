@@ -217,6 +217,7 @@ final class SharedIsland: NSObject {
             app.layout()
         }
         if let prior, prior.online && next.online && next.unread > prior.unread {
+            app.board.signal(.mail)
             app.board.announce("Agent Mail · 新增 \(next.unread - prior.unread) 封未读")
         }
     }

@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as tmp:
         fixture.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT)")
         fixture.executemany("INSERT INTO conversation_summaries VALUES (?,?)", [
             (str(uuid.UUID(int=i)), str(uuid.UUID(int=i+1))) for i in (2,3)])
+    with sqlite3.connect(root / "cli.db") as fixture:
+        fixture.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, source TEXT)")
+        fixture.execute("INSERT INTO conversation_summaries VALUES (?,NULL,?)",
+                        (str(uuid.UUID(int=4)), "CORTEX_TRAJECTORY_SOURCE_CLI"))
     codex = root / ".codex"
     codex.mkdir()
     def uid(n):

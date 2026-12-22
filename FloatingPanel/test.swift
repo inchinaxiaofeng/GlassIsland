@@ -54,8 +54,37 @@ extension PanelApp {
             verify(panel.frame.height == 38 && panel.level == .floating && !panel.hidesOnDeactivate,"island")
             guard let glass = panel.contentView as? NSGlassEffectView else { exit(1) }
             verify(glass.style == .regular && glass.contentView?.bounds.size == panel.frame.size,"system Liquid Glass")
+            verify(glass.tintColor == nil && glass.appearance == nil,"compact glass does not force a dark tint")
+            for appearance in [NSAppearance.Name.aqua,.darkAqua] {
+                panel.appearance = NSAppearance(named:appearance)
+                verify(glass.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == appearance,
+                       "compact glass inherits " + appearance.rawValue)
+            }
+            panel.appearance = nil
             verify(!panel.hasShadow,"compact glass has no window shadow")
             verify(glass.layer?.masksToBounds == true && glass.layer?.cornerRadius == 19,"clip compact glass to its curved edge")
+            let probe = Board()
+            probe.apply(board.state)
+            verify(probe.highlight == nil,"initial unread snapshot is quiet")
+            var incoming = probe.state
+            incoming.sessions[2].unread = false
+            incoming.sessions[1].unread = true
+            probe.apply(incoming)
+            let firstSignal = probe.highlight
+            verify(firstSignal?.source == .session,"new unread ID pulses even when count is unchanged")
+            incoming.sessions.reverse()
+            probe.apply(incoming)
+            incoming.sessions[1].unread = false
+            probe.apply(incoming)
+            verify(probe.highlight == firstSignal,"refresh, reorder and read do not repeat a pulse")
+            probe.online = false
+            probe.apply(board.state)
+            verify(probe.highlight == firstSignal,"reconnect resets unread baseline silently")
+            probe.setMode(.expanded)
+            probe.apply(incoming)
+            probe.apply(board.state)
+            probe.setMode(.compact)
+            verify(probe.highlight == firstSignal,"expanding and folding do not replay notifications")
             await capture("island")
             bridge.start()
             bridge.receive(["expanded":true,"unread":-1,"online":true],at:0)
@@ -63,6 +92,7 @@ extension PanelApp {
             verify(board.mail == nil, "invalid peer messages ignored")
             bridge.receive(["expanded":false,"unread":3,"online":true],at:1)
             verify(panel.frame.width == 238 && board.mail?.unread == 3,"shared slots")
+            verify(board.highlight == nil,"first mail heartbeat does not animate")
             await capture("shared")
             let idleRelay:[String:Any] = ["visible":true,"expanded":false,"phase":"idle","calls":0,"limit":0]
             let busyRelay:[String:Any] = ["visible":true,"expanded":false,"phase":"running","calls":4,"limit":7]
@@ -195,7 +225,13 @@ extension PanelApp {
             await pause()
             verify(board.mode == .expanded && panel.frame.width == 380 && panel.islandFocused,"click expands and focuses")
             verify(panel.hasShadow,"expanded panel keeps its shadow")
-            verify(glass.layer?.masksToBounds == false,"expanded glass is not clipped")
+            verify(glass.style == .regular,"expanded text uses regular glass")
+            verify(glass.appearance == nil && glass.tintColor == nil,"expanded panel inherits system appearance")
+            @MainActor func roundedPanel() -> Bool {
+                glass.layer?.masksToBounds == true && glass.layer?.cornerCurve == .continuous &&
+                glass.cornerRadius == 26 && glass.layer?.cornerRadius == glass.cornerRadius
+            }
+            verify(roundedPanel(),"expanded backdrop follows the glass corners")
             await capture("sessions")
             @MainActor func footer(_ trailing: CGFloat) async {
                 let point = NSPoint(x:panel.frame.width-trailing,y:28)
@@ -205,6 +241,7 @@ extension PanelApp {
             }
             await footer(26)
             verify(panel.frame.width == 540 && board.enlarged,"footer enlarges")
+            verify(roundedPanel() && panel.hasShadow,"enlargement keeps rounded shadow outline")
             await footer(26)
             verify(panel.frame.width == 380 && !board.enlarged,"footer restores")
             var openedFile: URL?
@@ -249,6 +286,7 @@ extension PanelApp {
             board.select(.todos)
             fold()
             await board.refresh()
+            verify(board.highlight?.source == .session,"new reply request pulses")
             verify(board.state.waiting == 1 && board.state.running == 2 && board.state.sessions.first?.waiting == true,"async prompt remains pinned beyond HUD list")
             verify(board.state.sessions.first?.target?.id?.hasSuffix("004") == true,"waiting card links to verified thread")
             await capture("waiting")
@@ -287,9 +325,11 @@ extension PanelApp {
             mouse(.mouseMoved,at:center)
             await pause()
             verify(board.mode == .compact && panel.frame.height == 38,"hover stays compact after folding")
-            verify(!panel.hasShadow && glass.layer?.masksToBounds == true,"fold restores clean edge")
+            verify(glass.style == .regular && glass.tintColor == nil && glass.appearance == nil,"fold retains untinted system glass")
+            verify(!panel.hasShadow && glass.layer?.masksToBounds == true && glass.layer?.cornerRadius == 19,"fold restores clean edge")
             board.select(.todos)
             verify(board.mode == .expanded && board.size.height <= 630,"explicit tab selection")
+            verify(roundedPanel() && panel.hasShadow,"reopening to-dos restores expanded corners")
             await capture("todos")
             panel.appearance = NSAppearance(named:.aqua)
             await capture("light")
@@ -322,11 +362,17 @@ extension PanelApp {
             await board.remove()
             verify(!board.state.todos.contains(where:{$0.id == t.id}),"delete")
             fold()
+            let beforeFinish = board.highlight
             var next = board.state
             next.sessions[0] = Session(id:next.sessions[0].id,status:"DONE",source:"codex",workspace:"Clawd Studio")
             board.apply(next)
+            verify(board.highlight?.source == .session && board.highlight != beforeFinish,"completion triggers fresh pulse")
             verify(board.notice != nil && panel.frame.height == 60 && panel.frame.width == 238,"completion retains slots")
             bridge.receive(["expanded":false,"unread":4,"online":true],at:5)
+            let mailSignal = board.highlight
+            verify(mailSignal?.source == .mail,"mail increase triggers blue pulse")
+            bridge.receive(["expanded":false,"unread":4,"online":true],at:6)
+            verify(board.highlight == mailSignal,"unchanged mail count stays quiet")
             verify(board.notice?.contains("专注完成") == true,"timer retains priority")
             board.advanceNotice()
             verify(board.notice?.contains("Clawd Studio") == true,"no notification overwrite")
@@ -369,7 +415,18 @@ extension PanelApp {
             let agentID = UUID(uuidString:agy.conversationID!)!
             let root = UUID(uuidString:"00000000-0000-0000-0000-000000000004")!
             let db = URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!).appendingPathComponent("test.db")
-            verify(Antigravity.rootID(agentID,database:db) == root,"resolve nested agent parents")
+            verify(Antigravity.destination(agentID,database:db).id == root,"resolve nested agent parents")
+            let cliDB = db.deletingLastPathComponent().appendingPathComponent("cli.db")
+            verify(Antigravity.destination(root,database:cliDB).terminal,"identify terminal-only source when available")
+            var search = Antigravity.SidebarSearch()
+            let middle = UUID()
+            verify(search.next(first:agentID,last:middle) == middle,"scroll to last loaded conversation")
+            verify(search.next(first:middle,last:root) == root,"follow newly loaded links")
+            verify(search.next(first:middle,last:root) == middle,"reverse when bottom repeats")
+            verify(search.next(first:agentID,last:middle) == agentID,"search above starting viewport")
+            verify(search.next(first:agentID,last:middle) == nil,"stop at repeated top")
+            try! search.checkPage(agentID)
+            verify((try? search.checkPage(root)) == nil,"stop navigating if user switches conversations")
             let page = URL(string:"http://127.0.0.1:54500/c/\(root)?example=true")!
             verify(Antigravity.conversation(page,on:page) == root,"verify destination by UUID without query")
             let mismatch = URL(string:"http://127.0.0.1:54499/c/\(root)")!
@@ -460,6 +517,13 @@ extension PanelApp {
             await board.jump(unread)
             verify(board.mode == .compact && !board.saving && board.notice == Antigravity.Failure.unconfirmed.rawValue,
                    "unconfirmed selection never reopens the panel")
+            board.advanceNotice()
+            board.select(.sessions)
+            board.selectAgent = { _, _ in throw Antigravity.Failure.missing }
+            await board.jump(unread)
+            verify(board.state.sessions.first(where: { $0.id == agy.id })?.unread == true &&
+                   board.notice == Antigravity.Failure.missing.rawValue && !board.saving,
+                   "exhausted sidebar search preserves unread and explains how to retry")
             board.advanceNotice()
             verify(agy.resumeCommand == nil,"no Gemini CLI fallback for standalone sessions")
             verify(Antigravity.bundleID == "com.google.antigravity","standalone desktop bundle only")

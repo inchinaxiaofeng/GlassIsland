@@ -151,6 +151,9 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         root.wantsLayer = true
         glass.wantsLayer = true
         glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        // Use the system glass for its background separation in both focus
+        // states. Let AppKit supply the appearance instead of forcing dark mode.
         glass.style = .regular
         glass.cornerRadius = 19
         #if compiler(>=6.4)
@@ -207,9 +210,8 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         let raised = board.mode == .expanded
         if panel.hasShadow != raised { panel.hasShadow = raised }
         glass.cornerRadius = board.mode == .compact ? min(25,size.height / 2) : 26
-        // The glass also draws a thin outer stroke, separate from NSWindow's shadow.
-        glass.layer?.cornerRadius = raised ? 0 : glass.cornerRadius
-        glass.layer?.masksToBounds = !raised
+        // Clip the backdrop to the same contour the window shadow should follow.
+        glass.layer?.cornerRadius = glass.cornerRadius
         let peerExpanded = (board.mail?.expanded == true && !bridge.closingMail)
             || (board.relay?.expanded == true && !bridge.closingRelay)
         let yielding = !manuallyHidden && !raised && peerExpanded

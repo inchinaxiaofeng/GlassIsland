@@ -75,6 +75,22 @@ private struct ClockLabel: View {
 
 private func countText(_ value:Int) -> String { value > 99 ? "99+" : String(value) }
 
+private enum SignalColor {
+    private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
+        Color(nsColor:NSColor(name:nil) { appearance in
+            appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? dark : light
+        })
+    }
+    static let running = adaptive(NSColor(srgbRed:0,green:0.56,blue:0.63,alpha:1),
+                               NSColor(srgbRed:0.22,green:0.95,blue:1,alpha:1))
+    static let unread = adaptive(NSColor(srgbRed:1,green:0.50,blue:0.02,alpha:1),
+                               NSColor(srgbRed:1,green:0.64,blue:0.16,alpha:1))
+    static let mail = adaptive(NSColor(srgbRed:0,green:0.44,blue:0.95,alpha:1),
+                               NSColor(srgbRed:0.36,green:0.76,blue:1,alpha:1))
+    static let relay = adaptive(NSColor(srgbRed:0.02,green:0.64,blue:0.41,alpha:1),
+                               NSColor(srgbRed:0.30,green:0.95,blue:0.67,alpha:1))
+}
+
 private struct MailSlot: View {
     @ObservedObject var board: Board
     @LocalState private var over = false
@@ -84,7 +100,7 @@ private struct MailSlot: View {
             Button { board.toggleMail() } label: {
                 HStack(spacing:5) {
                     Image(systemName:mail.online ? (mail.unread > 0 ? "envelope.fill" : "envelope") : "wifi.slash")
-                        .foregroundStyle(mail.online ? Color.blue : .secondary)
+                        .foregroundStyle(mail.online ? (board.mode == .compact ? SignalColor.mail : Color.blue) : .secondary)
                     Text(mail.online ? countText(mail.unread) : "—").foregroundStyle(.primary)
                 }
                 .frame(minWidth:52,minHeight:board.mode == .compact ? 26 : 30).padding(.horizontal,2)
@@ -99,8 +115,46 @@ private struct MailSlot: View {
     }
 }
 
+// AppKit dims the native reflections when the panel resigns key. Keep a
+// narrow inner highlight even then, without taking keyboard focus.
+private struct GlassRim: View {
+    let highlight: Board.Highlight?
+    @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius:25,style:.continuous)
+        let glint = LinearGradient(colors:[
+            .white.opacity(0.94), .black.opacity(0.17), .black.opacity(0.28),
+            .white.opacity(0.35), .white.opacity(0.97)
+        ],startPoint:.top,endPoint:.bottom)
+        ZStack {
+            shape.stroke(glint,lineWidth:5).blur(radius:3).opacity(active ? 0.22 : 0.48)
+                .clipShape(shape)
+            shape.inset(by:1.4).stroke(.black.opacity(0.12),lineWidth:1.3).blur(radius:1.4)
+            shape.strokeBorder(glint,lineWidth:0.8)
+            if !reduceMotion {
+                let color = highlight?.source == .mail ? SignalColor.mail : SignalColor.unread
+                shape.strokeBorder(color,lineWidth:1.6)
+                    .shadow(color:color.opacity(0.8),radius:3)
+                    .keyframeAnimator(initialValue:0.0,trigger:highlight) { view, amount in
+                        view.opacity(amount)
+                    } keyframes: { _ in
+                        LinearKeyframe(0.95,duration:0.14)
+                        CubicKeyframe(0.0,duration:0.72)
+                    }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct Island: View {
     @ObservedObject var board: Board
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var status: some View {
         HStack(spacing:0) {
             if board.state.waiting > 0 {
@@ -113,10 +167,10 @@ private struct Island: View {
             } else {
                 Spacer(minLength:5)
                 Label(countText(board.state.running),systemImage:"waveform")
-                    .foregroundStyle(.primary).labelStyle(IslandLabel(tint:.teal))
+                    .foregroundStyle(.primary).labelStyle(IslandLabel(tint:SignalColor.running))
                 Spacer(minLength:5)
-                Label(countText(board.state.unread),systemImage:"tray.fill")
-                    .labelStyle(IslandLabel(tint:board.state.unread > 0 ? .orange : .secondary))
+                Label(countText(board.state.unread),systemImage:board.state.unread > 0 ? "tray.fill" : "tray")
+                    .labelStyle(IslandLabel(tint:board.state.unread > 0 ? SignalColor.unread : Color.secondary))
                 Spacer(minLength:5)
                 Label(countText(board.state.remaining),systemImage:"checklist")
                     .labelStyle(IslandLabel(tint:.primary))
@@ -155,7 +209,7 @@ private struct Island: View {
                 if let relay = board.relay {
                     Button { board.showRelay() } label: {
                         HStack(spacing:5) {
-                            Image(systemName:"arrow.triangle.branch").foregroundStyle(mint)
+                            Image(systemName:"arrow.triangle.branch").foregroundStyle(SignalColor.relay)
                             Text(relay.label).minimumScaleFactor(0.75)
                         }.lineLimit(1).frame(width:IslandMetrics.relay,height:32).contentShape(Rectangle())
                     }.buttonStyle(.plain)
@@ -173,6 +227,15 @@ private struct Island: View {
         }
         .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
         .foregroundStyle(.primary)
+        .compositingGroup()
+        .shadow(color:scheme == .dark ? .black.opacity(0.74) : .clear,radius:0.7,y:0.5)
+        .background {
+            if contrast == .increased {
+                Color(nsColor:.windowBackgroundColor).opacity(0.82)
+            } else if scheme == .light {
+                Color(white:0.46).opacity(0.31)
+            }
+        }
     }
 }
 
@@ -471,8 +534,10 @@ struct BoardView: View {
     @ObservedObject var board: Board
     var body: some View {
         Group {
-            if board.mode == .compact { Island(board:board) }
-            else { expanded }
+            if board.mode == .compact {
+                Island(board:board)
+                    .overlay { GlassRim(highlight:board.highlight) }
+            } else { expanded }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).tint(coral)
     }
     private var expanded: some View {
