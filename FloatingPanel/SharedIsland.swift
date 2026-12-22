@@ -64,6 +64,7 @@ final class SharedIsland: NSObject {
     private var relayPending: Task<Void,Never>?
     var closingRelay: Bool { now < relaySuppress }
     static let mailName = Notification.Name("local.clawdstudio.island.mail.v1")
+    static let navigationName = Notification.Name("local.clawdstudio.island.navigate.v1")
     static let commandName = Notification.Name("local.clawdstudio.island.command.v1")
     private let center = DistributedNotificationCenter.default()
     private weak var app: PanelApp?
@@ -87,6 +88,7 @@ final class SharedIsland: NSObject {
         guard !started else { return }
         started = true
         #if !TEST
+        center.addObserver(self,selector:#selector(navigate(_:)),name:Self.navigationName,object:nil,suspensionBehavior:.deliverImmediately)
         center.addObserver(self,selector:#selector(arrived(_:)),name:Self.mailName,object:nil,suspensionBehavior:.deliverImmediately)
         center.addObserver(self,selector:#selector(relayArrived(_:)),name:Self.relayName,object:nil,suspensionBehavior:.deliverImmediately)
         let heartbeat = Timer(timeInterval:2,repeats:true) { [weak self] _ in
@@ -122,7 +124,7 @@ final class SharedIsland: NSObject {
         previousVisible = visible
         previousExpanded = expanded
         send(Self.hostName,["visible":visible,"expanded":expanded,"frame":NSStringFromRect(frame),
-                            "mailReplacesIsland":true,"relaySlot":true,"exiting":exiting])
+                            "mailReplacesIsland":true,"relaySlot":true,"focusNavigation":true,"exiting":exiting])
     }
     private func pulse() {
         expire(at:now)
@@ -145,6 +147,9 @@ final class SharedIsland: NSObject {
             app.board.relay = nil
             app.layout()
         }
+    }
+    @objc private func navigate(_ note: Notification) {
+        if let info = note.userInfo { app?.shortcuts.navigate(info) }
     }
     @objc private func relayArrived(_ note:Notification) {
         if let info = note.userInfo { receiveRelay(info,at:now) }
@@ -182,7 +187,7 @@ final class SharedIsland: NSObject {
             app.board.feedback("Relay 未响应，请检查 Relay.app")
         }
         publish(force:true)
-        send(Self.commandName,["target":"relay","action":"show","frame":NSStringFromRect(app.panel.frame)])
+        send(Self.commandName,["target":"relay","action":"show","focus":true,"frame":NSStringFromRect(app.panel.frame)])
     }
     func closeRelay() {
         guard let app, app.board.relay?.expanded == true || relayPending != nil else { return }
@@ -215,12 +220,12 @@ final class SharedIsland: NSObject {
             app.board.announce("Agent Mail · 新增 \(next.unread - prior.unread) 封未读")
         }
     }
-    func toggleMail() {
+    func toggleMail(forceShow: Bool = false) {
         guard let app, !app.manuallyHidden, let mail = app.board.mail else { return }
         closeRelay()
         let fromPanel = app.board.mode != .compact
         if fromPanel { app.fold() }
-        let show = fromPanel || !mail.expanded
+        let show = forceShow || fromPanel || !mail.expanded
         command(show:show)
         if show {
             pendingShow = Task { [weak self] in
@@ -242,7 +247,7 @@ final class SharedIsland: NSObject {
         pendingShow = nil
         suppressUntil = show ? 0 : now + 1.5
         publish(force:true)
-        send(Self.commandName,["target":"mail","action":show ? "show":"hide","mailReplacesIsland":true,
+        send(Self.commandName,["target":"mail","action":show ? "show":"hide","focus":show,"mailReplacesIsland":true,
                               "frame":NSStringFromRect(app.panel.frame)])
     }
 }

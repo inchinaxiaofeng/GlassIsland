@@ -42,7 +42,7 @@ elif [[ "$(plutil -extract CFBundleIdentifier raw "$build/Contents/Info.plist")"
     echo "Unexpected Clawd Float bundle identifier" >&2
     exit 1
 fi
-swiftc main.swift Model.swift Views.swift SharedIsland.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/ClawdFloat"
+swiftc main.swift Model.swift Views.swift SharedIsland.swift IslandShortcuts.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/ClawdFloat"
 # No implicit keychain access and no ad hoc fallback for a release.
 if [[ "$mode" == --release ]]; then
     /usr/bin/codesign --force --timestamp=none --sign "$identity" "$build"

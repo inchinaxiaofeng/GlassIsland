@@ -20,6 +20,12 @@ Clawd Float 管理位置、吸附和收起态。Agent Mail Float 保留自己的
 
 运行 `./FloatingPanel/build.sh --test` 会在进程内模拟邮件状态和显隐请求，不发送真实跨进程通知，不连接用户邮箱。
 
+## 键盘切换 · 宿主 2.4.10、Agent Mail Float 1.3.3、Relay 1.2.1
+
+各窗口只在用户点击选中或从已选面板切入，且自身仍为键盘焦点窗口时响应按键。Tab 和 Shift + Tab 在按下时切换，Esc 按下时收起，忽略自动重复。输入框保留 Tab 导航。鼠标悬停、心跳和位置变化不获取焦点，不注册全局热键。
+
+宿主心跳携带布尔值 `focusNavigation: true`。点击入口或通过键盘切换时，宿主向目标窗口发送带有 `focus: true` 的 show 请求。可见并已接入的对端可用 `local.clawdstudio.island.navigate.v1` 请求切换，`source` 仅允许 mail 或 relay，`direction` 仅允许 next 或 previous。宿主只接受与当前展开面板匹配的来源，并根据已连接的入口决定下一项。Esc 由各面板直接收起，不广播按键或输入内容。旧客户端忽略新增字段。
+
 ## Relay · 宿主 2.4.0，客户端 1.1.0
 
 宿主在原 host.v1 中附加 `relaySlot: true` 及 `exiting`。只有支持这一能力的宿主才可让 Relay 切换为共享模式。Relay 收到旧版宿主消息时保持独立。Relay 向 `local.clawdstudio.island.relay.v1` 发送 `visible`、`expanded` 两个布尔值、`calls`、`limit` 两个 0 至 500 的整数以及 `phase`。阶段限定为 idle、running、pausing、paused、stopping、stopped、done、error。主机只绘制一个 78 pt 的状态按钮，Relay 仍自行绘制展开面板。

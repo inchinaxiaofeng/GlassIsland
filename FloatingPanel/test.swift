@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
 
 extension PanelApp {
     func runChecks() {
@@ -192,7 +193,7 @@ extension PanelApp {
             mouse(.leftMouseDown,at:center)
             mouse(.leftMouseUp,at:center)
             await pause()
-            verify(board.mode == .expanded && panel.frame.width == 380,"click expands")
+            verify(board.mode == .expanded && panel.frame.width == 380 && panel.islandFocused,"click expands and focuses")
             verify(panel.hasShadow,"expanded panel keeps its shadow")
             verify(glass.layer?.masksToBounds == false,"expanded glass is not clipped")
             await capture("sessions")
@@ -476,9 +477,105 @@ extension PanelApp {
             await capture("timer")
             bridge.receive(["expanded":true,"unread":101,"online":true],at:51)
             verify(!panel.isVisible,"yield before shutdown")
+            checkShortcuts(mailOpen:mailOpen, mailClosed:mailClosed, relayOpen:openRelay,
+                           relayClosed:idleRelay, verify:verify)
+            bridge.receive(mailOpen,at:ProcessInfo.processInfo.systemUptime+10)
+            verify(!panel.isVisible,"yield after shortcut checks")
             bridge.stop()
             verify(bridge.events.last?.1["visible"] as? Bool == false,"release on quit")
             exit(0)
         }
+    }
+
+    private func checkShortcuts(mailOpen:[String:Any], mailClosed:[String:Any],
+                                relayOpen:[String:Any], relayClosed:[String:Any],
+                                verify:(Bool,String)->Void) {
+        let time = ProcessInfo.processInfo.systemUptime + 4
+        func key(_ code:Int, _ flags:NSEvent.ModifierFlags = [], up:Bool = false, repeating:Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with:up ? .keyUp : .keyDown,location:.zero,modifierFlags:flags,timestamp:time,
+                windowNumber:panel.windowNumber,context:nil,characters:code == kVK_Tab ? "\t" : "\u{1B}",
+                charactersIgnoringModifiers:code == kVK_Tab ? "\t" : "\u{1B}",
+                isARepeat:repeating,keyCode:UInt16(code))!
+        }
+        func lastCommand(_ target:String, _ action:String) -> Bool {
+            let last = bridge.events.last { $0.0 == SharedIsland.commandName }?.1
+            return last?["target"] as? String == target && last?["action"] as? String == action
+        }
+        let before = bridge.events.count
+        shortcuts.navigate(["source":"relay","direction":"next"])
+        shortcuts.navigate(["source":"mail","direction":"run"])
+        verify(bridge.events.count == before && shortcuts.surface == .mail,"ignore invalid or inactive peer")
+        bridge.receive(mailClosed,at:time)
+        verify(shortcuts.surface == .bar && shortcuts.keys(for:.bar).isEmpty,"compact bar has no shortcuts")
+        bridge.receiveRelay(relayClosed,at:time)
+        expand()
+        verify(!shortcuts.handleLocal(key(kVK_Tab)) && !shortcuts.handleLocal(key(kVK_Escape)),
+               "unselected panel cannot handle keys")
+        panel.focusIsland()
+        verify(panel.islandFocused,"click selects panel")
+        panel.resignKey()
+        verify(!shortcuts.handleLocal(key(kVK_Tab)) && shortcuts.surface == .clawd,
+               "Tab does nothing after focus loss")
+        panel.focusIsland()
+        verify(!shortcuts.handleLocal(key(kVK_Tab,up:true)),"refocus cannot replay key-up")
+        verify(!shortcuts.handleLocal(key(kVK_Tab,.command)) && !shortcuts.handleLocal(key(kVK_Escape,.option)),
+               "system shortcuts pass through")
+        verify(!shortcuts.handleLocal(key(kVK_Tab,up:true)),"unmatched Tab release passes through")
+        panel.sendEvent(key(kVK_Tab,repeating:true))
+        verify(shortcuts.surface == .clawd,"held Tab cannot skip a panel on repeat")
+        panel.sendEvent(key(kVK_Tab))
+        verify(lastCommand("mail","show") && board.mode == .compact,"Tab down immediately opens Mail")
+        let sent = bridge.events.count
+        panel.sendEvent(key(kVK_Tab,up:true))
+        verify(bridge.events.count == sent,"Tab up sends no command")
+        bridge.receive(mailOpen,at:time)
+        shortcuts.navigate(["source":"mail","direction":"next"])
+        verify(lastCommand("relay","show"),"Tab from Mail opens Relay")
+        bridge.receiveRelay(relayOpen,at:time)
+        bridge.receive(mailClosed,at:time)
+        verify(!shortcuts.perform(.escape,on:.mail),"stale mail shortcut rejected")
+        shortcuts.navigate(["source":"relay","direction":"next"])
+        verify(panel.islandFocused && shortcuts.surface == .clawd &&
+               lastCommand("relay","hide"),"Tab wraps Relay to Clawd")
+        bridge.receiveRelay(relayClosed,at:time)
+        panel.sendEvent(key(kVK_Tab,.shift))
+        verify(lastCommand("relay","show"),"Shift Tab down immediately opens Relay")
+        panel.sendEvent(key(kVK_Tab,up:true))
+        bridge.receiveRelay(relayOpen,at:time)
+        shortcuts.navigate(["source":"relay","direction":"previous"])
+        verify(lastCommand("mail","show"),"Shift Tab from Relay opens Mail")
+        bridge.receiveRelay(relayClosed,at:time)
+        bridge.receive(mailOpen,at:time)
+        shortcuts.navigate(["source":"mail","direction":"previous"])
+        verify(panel.islandFocused && shortcuts.surface == .clawd,"Shift Tab from Mail opens Clawd")
+        bridge.receive(mailClosed,at:time)
+        panel.sendEvent(key(kVK_Escape))
+        verify(shortcuts.surface == .bar,"Escape down immediately folds Clawd")
+        panel.sendEvent(key(kVK_Escape,up:true))
+        verify(shortcuts.surface == .bar && panel.isVisible,"local Escape folds Clawd without hiding")
+        verify(!panel.islandFocused && !shortcuts.handleLocal(key(kVK_Tab)),"fold releases island focus")
+        bridge.receiveRelay(["visible":false],at:time)
+        board.reveal()
+        panel.sendEvent(key(kVK_Tab,.shift))
+        panel.sendEvent(key(kVK_Tab,up:true))
+        verify(lastCommand("mail","show"),"skip missing Relay")
+        bridge.receive(mailOpen,at:time)
+        bridge.receive(mailClosed,at:time)
+        bridge.expire(at:time+7)
+        verify(shortcuts.keys(for:.bar).isEmpty && shortcuts.keys(for:.clawd) == [.escape],"single app leaves Tab alone")
+        bridge.receive(mailClosed,at:time)
+        board.edit()
+        board.draft?.title = "keep me"
+        verify(!shortcuts.handleLocal(key(kVK_Tab)) && !shortcuts.handleLocal(key(kVK_Tab,.shift)),
+               "task editor keeps Tab focus traversal")
+        panel.sendEvent(key(kVK_Escape))
+        verify(shortcuts.surface == .bar,"Escape down immediately folds Clawd")
+        panel.sendEvent(key(kVK_Escape,up:true))
+        verify(shortcuts.surface == .bar && board.draft?.title == "keep me" && board.focus != nil,
+               "fold preserves draft and timer")
+        board.cancel()
+        toggle()
+        verify(shortcuts.surface == nil && !shortcuts.perform(.next,on:.bar),"hidden host ignores shortcuts")
+        toggle()
     }
 }

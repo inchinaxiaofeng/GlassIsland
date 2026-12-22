@@ -6,8 +6,26 @@ final class HUD: NSPanel {
     override var canBecomeMain: Bool { false }
     weak var board: Board?
     var hidePanel: () -> Void = {}
+
+    weak var shortcuts: IslandShortcuts?
+    private var selected = false
+    var islandFocused: Bool { selected && isVisible && isKeyWindow }
+    func focusIsland() {
+        guard isVisible, board?.mode == .expanded else { return }
+        makeKey()
+        selected = isKeyWindow
+    }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { focusIsland() }
+        if shortcuts?.handleLocal(event) == true { return }
+        super.sendEvent(event)
+    }
+    override func resignKey() {
+        selected = false
+        super.resignKey()
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard let board, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+        guard islandFocused, let board, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
             return super.performKeyEquivalent(with:event)
         }
         switch event.charactersIgnoringModifiers {
@@ -33,8 +51,7 @@ final class HUD: NSPanel {
         return true
     }
     override func cancelOperation(_ sender:Any?) {
-        if board?.draft != nil || board?.deleteTarget != nil { board?.cancel() }
-        else { board?.dismiss() }
+        if islandFocused && board?.mode == .expanded { board?.dismiss() }
     }
 }
 
@@ -98,6 +115,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
                     backing:.buffered,defer:false)
     let board = Board()
     lazy var bridge = SharedIsland(self)
+    lazy var shortcuts = IslandShortcuts(self)
     private let glass = NSGlassEffectView()
     // A window ordered out for a peer still owns the shared island.
     private(set) var manuallyHidden = false
@@ -127,6 +145,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
+        panel.shortcuts = shortcuts
         let root = FirstClick(rootView:BoardView(board:board))
         root.sizingOptions = []
         root.wantsLayer = true
@@ -147,9 +166,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         }
         panel.hidePanel = { [weak self] in self?.hide() }
         board.layout = { [weak self] in self?.layout() }
-        #if !TEST
-        board.showEditor = { [weak self] in self?.panel.makeKeyAndOrderFront(nil) }
-        #endif
+        board.focusPanel = { [weak self] in self?.panel.focusIsland() }
         board.dismiss = { [weak self] in self?.fold() }
         board.reposition = { [weak self] in self?.reset() }
         board.drag = { [weak self] pointer,offset,finished in
@@ -266,7 +283,12 @@ final class PanelApp: NSObject, NSApplicationDelegate {
     }
     @objc func fold() {
         board.setMode(.compact)
-        panel.resignKey()
+        // Relinquish the nonactivating panel's keyboard grab through the
+        // window server. Calling resignKey() alone only updates AppKit state.
+        if panel.isVisible && panel.isKeyWindow {
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
     }
     @objc func expand() {
         manuallyHidden = false

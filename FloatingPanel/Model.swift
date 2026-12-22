@@ -220,7 +220,7 @@ final class Board: ObservableObject {
     }
     #endif
     var layout: () -> Void = {}
-    var showEditor: () -> Void = {}
+    var focusPanel: () -> Void = {}
     var dismiss: () -> Void = {}
     @Published var relay: RelayPresence?
     var showRelay: () -> Void = {}
@@ -279,6 +279,7 @@ final class Board: ObservableObject {
     func reveal() {
         if state.waiting > 0 && draft == nil && deleteTarget == nil { select(.sessions) }
         else { setMode(.expanded) }
+        focusPanel()
     }
     func toggleSize() { enlarged.toggle(); layout() }
     func select(_ tab: Tab) {
@@ -372,7 +373,7 @@ final class Board: ObservableObject {
         select(.todos)
         draft = Draft(todo)
         layout()
-        showEditor()
+        focusPanel()
     }
     func cancel() { draft = nil; deleteTarget = nil; layout() }
     func save() async {

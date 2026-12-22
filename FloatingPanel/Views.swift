@@ -232,7 +232,7 @@ private struct Heading: View {
                 segment(.sessions, board.state.running)
                 segment(.todos, board.state.remaining)
             }.padding(3).background(.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:11))
-            Glyph(icon:"chevron.up",tip:"收成灵动岛  Esc") { board.dismiss() }
+            Glyph(icon:"chevron.up",tip:"收起  Esc · 切换应用  Tab / ⇧Tab") { board.dismiss() }
         }
     }
 }
