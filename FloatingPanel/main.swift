@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import OSLog
 
 final class HUD: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -110,7 +111,7 @@ struct IslandPlacement: Codable, Equatable {
 }
 
 @MainActor
-final class PanelApp: NSObject, NSApplicationDelegate {
+final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let panel = HUD(contentRect:NSRect(x:0,y:0,width:IslandMetrics.status,height:IslandMetrics.height),styleMask:[.borderless,.nonactivatingPanel],
                     backing:.buffered,defer:false)
     let board = Board()
@@ -120,21 +121,36 @@ final class PanelApp: NSObject, NSApplicationDelegate {
     // A window ordered out for a peer still owns the shared island.
     private(set) var manuallyHidden = false
     private var peerSize: NSSize?
+    private var hadSharedBar = false
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     private var placement = IslandPlacement.primary
     private var lastMode: Mode = .compact
+    private let agentAccess = NSMenuItem()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        agentAccess.title = AXIsProcessTrusted() ? "AGY 定位 · 辅助功能已授权" : "AGY 定位 · 辅助功能未授权"
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         let menu = NSMenu()
+        #if !TEST
+        // The running host is the authority. A shell-launched copy may
+        // inherit the terminal's accessibility attribution instead.
+        menu.delegate = self
+        menu.addItem(agentAccess)
+        menu.addItem(.separator())
+        menuNeedsUpdate(menu)
+        Logger(subsystem:"local.clawdstudio.float",category:"Navigation")
+            .notice("Host preflight: \(self.agentAccess.title, privacy: .public)")
+        #endif
         for (title, action) in [("显示 / 隐藏",#selector(toggle)),("展开面板",#selector(expand)),("收成灵动岛",#selector(fold)),
                                 ("移回屏幕顶部",#selector(reset)),("添加任务…",#selector(add)),
-                                ("打开网页版",#selector(browser)),("退出 Clawd Float",#selector(quit))] {
+                                ("打开网页版",#selector(browser)),("退出 Glass Island",#selector(quit))] {
             if action == #selector(add) || action == #selector(quit) { menu.addItem(.separator()) }
             menu.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
         }
-        item.button?.image = NSImage(systemSymbolName:"rectangle.on.rectangle",accessibilityDescription:"Clawd Studio")
-        item.button?.toolTip = "Clawd Studio"
+        item.button?.image = NSImage(systemSymbolName:"rectangle.on.rectangle",accessibilityDescription:"Glass Island")
+        item.button?.toolTip = "Glass Island"
         item.menu = menu
-        panel.title = "Clawd Float"
+        panel.title = "Glass Island"
         panel.board = board
         panel.isFloatingPanel = true
         panel.level = .floating
@@ -220,8 +236,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
         if !yielding {
             peerSize = nil
         } else if peerSize == nil {
-            let hadBar = lastMode == .compact && panel.frame.width >= IslandMetrics.status + IslandMetrics.mail
-            peerSize = hadBar ? panel.frame.size : size
+            peerSize = hadSharedBar ? panel.frame.size : size
         }
         let frameSize = peerSize ?? size
         let x = max(b.minX,min(anchor.x - frameSize.width/2,b.maxX - frameSize.width))
@@ -250,6 +265,7 @@ final class PanelApp: NSObject, NSApplicationDelegate {
                 panel.contentView?.layer?.add(reveal,forKey:"expand")
             }
         }
+        hadSharedBar = !raised && (board.mail != nil || board.relay != nil)
         lastMode = board.mode
         if showPanel && !panel.isVisible { panel.orderFrontRegardless() }
         if publish { bridge.publish() }
@@ -322,6 +338,10 @@ final class PanelApp: NSObject, NSApplicationDelegate {
 
 // A non-interactive check for local installation diagnostics. Never prompts.
 if CommandLine.arguments.contains("--check-accessibility") {
+    guard getppid() == 1 else {
+        print("unverified: check the running Glass Island status menu or launch this check via open -n")
+        exit(2)
+    }
     print(AXIsProcessTrusted() ? "allowed" : "not granted")
     exit(0)
 }

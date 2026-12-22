@@ -19,6 +19,11 @@ extension PanelApp {
                 v.cacheDisplay(in:v.bounds,to:rep)
                 try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:path+"-"+name+".png"))
             }
+            verify(Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String == "Glass Island" &&
+                   Bundle.main.executableURL?.lastPathComponent == "GlassIsland" &&
+                   panel.title == "Glass Island" && item.button?.toolTip == "Glass Island","consistent Glass Island identity")
+            verify(Bundle.main.url(forResource:"GlassIsland",withExtension:"icns")
+                .flatMap { NSImage(contentsOf:$0) } != nil,"bundled Glass Island icon loads")
             // Send events only to the isolated test panel, without moving the user's cursor.
             @MainActor func mouse(_ type: NSEvent.EventType, at point: NSPoint) {
                 let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
@@ -101,8 +106,20 @@ extension PanelApp {
             bridge.receiveRelay(["visible":true,"expanded":false,"phase":"running","calls":9,"limit":7],at:1)
             verify(board.relay == nil,"invalid Relay counters ignored")
             bridge.receiveRelay(idleRelay,at:1)
-            verify(panel.frame.width == 316 && board.relay?.label == "Relay","separate Relay slot on shared bar")
+            verify(panel.frame.width == 280 && board.relay?.label == "Relay","separate Relay slot on shared bar")
             await capture("relay-idle")
+            bridge.receiveRelay(idleRelay,at:8)
+            bridge.expire(at:8)
+            verify(board.mail == nil && panel.frame.width == 218,"icon-only Relay also fits without mail")
+            board.announce("Test")
+            let relayOnly = panel.frame
+            bridge.receiveRelay(openRelay,at:9)
+            verify(!panel.isVisible && panel.frame == relayOnly && relayOnly.height == 60,
+                   "Relay alone keeps the compact anchor during a notice")
+            board.advanceNotice()
+            bridge.receiveRelay(idleRelay,at:10)
+            verify(panel.isVisible && panel.frame.size == NSSize(width:218,height:38),"Relay alone restores the compact bar")
+            bridge.receive(["expanded":false,"unread":3,"online":true],at:10)
             // Exercise the actual handle, including multiple drag events after
             // the window has moved. All coordinates here are AppKit screen points.
             @MainActor func dragBar(to topCenter:NSPoint) {
@@ -138,9 +155,9 @@ extension PanelApp {
                    bridge.events.last?.1["frame"] as? String == NSStringFromRect(panel.frame),
                    "return to top center and publish corrected anchor")
             bridge.receiveRelay(busyRelay,at:1)
-            verify(panel.frame.width == 316 && board.relay?.label == "4/7","stable Relay slot during task")
+            verify(panel.frame.width == 280 && board.relay?.label == "4/7","stable Relay slot during task")
             await capture("relay-progress")
-            let branchPoint = NSPoint(x:panel.frame.width-39,y:19)
+            let branchPoint = NSPoint(x:panel.frame.width-IslandMetrics.relay/2,y:19)
             mouse(.leftMouseDown,at:branchPoint)
             mouse(.leftMouseUp,at:branchPoint)
             await pause()
@@ -286,7 +303,8 @@ extension PanelApp {
             board.select(.todos)
             fold()
             await board.refresh()
-            verify(board.highlight?.source == .session,"new reply request pulses")
+            verify(board.pulse(for:.waiting) != nil && board.pulse(for:.session) == nil &&
+                   board.pulse(for:.mail) == nil,"new reply request lights only the waiting count")
             verify(board.state.waiting == 1 && board.state.running == 2 && board.state.sessions.first?.waiting == true,"async prompt remains pinned beyond HUD list")
             verify(board.state.sessions.first?.target?.id?.hasSuffix("004") == true,"waiting card links to verified thread")
             await capture("waiting")
@@ -370,6 +388,8 @@ extension PanelApp {
             verify(board.notice != nil && panel.frame.height == 60 && panel.frame.width == 238,"completion retains slots")
             bridge.receive(["expanded":false,"unread":4,"online":true],at:5)
             let mailSignal = board.highlight
+            verify(board.pulse(for:.mail) != nil && board.pulse(for:.session) == nil &&
+                   board.pulse(for:.waiting) == nil,"incoming mail lights only the envelope")
             verify(mailSignal?.source == .mail,"mail increase triggers blue pulse")
             bridge.receive(["expanded":false,"unread":4,"online":true],at:6)
             verify(board.highlight == mailSignal,"unchanged mail count stays quiet")
@@ -431,6 +451,37 @@ extension PanelApp {
             verify(Antigravity.conversation(page,on:page) == root,"verify destination by UUID without query")
             let mismatch = URL(string:"http://127.0.0.1:54499/c/\(root)")!
             verify(Antigravity.conversation(mismatch,on:page) == nil,"reject unrelated local service")
+            let initialPage = URL(string:"http://127.0.0.1:54500/c/\(agentID)")!
+            var nav = Antigravity.Navigation<Int>(target:root)
+            verify(try! nav.step(frontmost:false,focused:1,page:page,alreadyOpen:nil) == .wait,
+                   "launching app does not confirm even a matching background URL")
+            verify(try! nav.step(frontmost:true,focused:nil,page:page,alreadyOpen:nil) == .wait,
+                   "wait for a focused AGY window after the island folds")
+            verify(try! nav.step(frontmost:true,focused:1,page:initialPage,alreadyOpen:2) == .raise(2),
+                   "prefer an existing target over pressing a link in the wrong window")
+            verify(try! nav.step(frontmost:true,focused:1,page:initialPage,alreadyOpen:2) == .wait,
+                   "raise alone does not acknowledge a background conversation")
+            verify(try! nav.step(frontmost:true,focused:2,page:initialPage,alreadyOpen:nil) == .wait,
+                   "focus alone does not confirm a different conversation")
+            verify(try! nav.step(frontmost:true,focused:2,page:page,alreadyOpen:nil) == .confirmed,
+                   "focused destination confirms after raise")
+            var active = Antigravity.Navigation<Int>(target:root)
+            verify(try! active.step(frontmost:true,focused:1,page:initialPage,alreadyOpen:nil) == .search,
+                   "already active AGY searches its focused sidebar")
+            verify((try? active.step(frontmost:true,focused:2,page:page,alreadyOpen:nil)) == nil,
+                   "manual window change cancels sidebar selection")
+            active.pressed = true
+            verify(try! active.step(frontmost:true,focused:1,page:initialPage,alreadyOpen:nil) == .wait,
+                   "press is never retried during navigation")
+            verify(try! active.step(frontmost:true,focused:1,page:mismatch,alreadyOpen:nil) == .wait,
+                   "another local origin cannot confirm after press")
+            verify(try! active.step(frontmost:true,focused:1,page:page,alreadyOpen:nil) == .confirmed,
+                   "verify the target in the original focused window")
+            verify((try? active.step(frontmost:false,focused:1,page:page,alreadyOpen:nil)) == nil,
+                   "switching away cancels pending acknowledgement")
+            var empty = Antigravity.SidebarSearch()
+            try! empty.checkPage(nil)
+            verify((try? empty.checkPage(agentID)) == nil,"manual selection from a blank page aborts the search")
             verify(Session(id:"codex:../other?x",status:"IDLE",source:"codex").link == nil,"reject malformed ID")
             let codex = CodexThreads()
             func worker(_ number: Int, _ cwd: String = "/work/missing") -> Session {

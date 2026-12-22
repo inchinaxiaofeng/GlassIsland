@@ -89,9 +89,11 @@ enum Antigravity {
         private var up = Set<UUID>()
         private var forward = true
         private var initialConversation: UUID?
+        private var began = false
 
         mutating func checkPage(_ current: UUID?) throws {
-            if let initialConversation, initialConversation != current { throw Failure.unconfirmed }
+            if began, initialConversation != current { throw Failure.unconfirmed }
+            began = true
             initialConversation = current
         }
 
@@ -133,58 +135,144 @@ enum Antigravity {
         }
     }
 
+    // Bind one click to one window. Finding a matching URL in a background
+    // window only authorizes a raise, never a read acknowledgement.
+    struct Navigation<Window: Equatable> {
+        enum Action: Equatable {
+            case wait, raise(Window), search, confirmed
+        }
+        let target: UUID
+        private var selected: Window?
+        private var raising = false
+        private var origin: URL?
+        private var wasFrontmost = false
+        var started: Bool { selected != nil }
+        var pressed = false
+
+        init(target: UUID) { self.target = target }
+
+        mutating func step(frontmost: Bool, focused: Window?, page: URL?,
+                           alreadyOpen: Window?) throws -> Action {
+            guard frontmost else {
+                if wasFrontmost { throw Failure.unconfirmed }
+                return .wait
+            }
+            wasFrontmost = true
+            guard let focused else { return .wait }
+            if let selected, selected != focused {
+                if raising { return .wait }
+                throw Failure.unconfirmed
+            }
+            guard let page else { return .wait }
+            if conversation(page,on:origin ?? page) == target { return .confirmed }
+            if raising || pressed { return .wait }
+            if selected == nil {
+                if let alreadyOpen, alreadyOpen != focused {
+                    selected = alreadyOpen
+                    raising = true
+                    return .raise(alreadyOpen)
+                }
+                selected = focused
+                origin = page
+            }
+            guard page.port == origin?.port else { throw Failure.unconfirmed }
+            return .search
+        }
+    }
+
+    private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
+        guard let value = attribute(app,kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func isFocused(_ window: AXUIElement, in app: AXUIElement) -> Bool {
+        attribute(app,kAXFrontmostAttribute) as? Bool == true &&
+        focusedWindow(app) == window && attribute(window,kAXMinimizedAttribute) as? Bool != true
+    }
+
     static func select(pid: pid_t, target: UUID) async throws {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app,0.8)
         // Electron lazily creates its accessibility tree.
         AXUIElementSetAttributeValue(app,"AXManualAccessibility" as CFString,kCFBooleanTrue)
-        var pressed = false
-        var sawHub = false
-        var searches: [AXUIElement:SidebarSearch] = [:]
-        for attempt in 0..<40 {
-            var scrolled = false
+        var navigation = Navigation<AXUIElement>(target:target)
+        var search = SidebarSearch()
+        var misses = 0
+        for _ in 0..<40 {
             try Task.checkCancellation()
-            let windows = attribute(app,"AXWindows") as? [AXUIElement] ?? []
-            for window in windows {
-                guard let (web,page) = hub(window) else { continue }
-                sawHub = true
-                if conversation(page,on:page) == target {
-                    if windows.count > 1 { AXUIElementPerformAction(window,kAXRaiseAction as CFString) }
-                    return
+            let frontmost = attribute(app,kAXFrontmostAttribute) as? Bool == true
+            let window = frontmost ? focusedWindow(app) : nil
+            let current = window.flatMap { hub($0) }
+            var other: AXUIElement?
+            if !navigation.started, let (_,page) = current, conversation(page,on:page) != target {
+                let windows = attribute(app,kAXWindowsAttribute) as? [AXUIElement] ?? []
+                other = windows.first {
+                    guard $0 != window, attribute($0,kAXMinimizedAttribute) as? Bool != true,
+                          let (_,url) = hub($0) else { return false }
+                    return conversation(url,on:url) == target
                 }
-                guard !pressed, let root = children(web).first, let pane = children(root).first else { continue }
-                // A manual conversation switch takes precedence over a pending search.
-                try searches[window,default:SidebarSearch()].checkPage(conversation(page,on:page))
-                let navigation = sidebar(pane)
-                var links = Links()
-                // Older builds have an unlabelled pane. Preserve exact matches
-                // there, but only ever scroll a positively identified sidebar.
-                guard let link = links.find(target,in:navigation ?? pane,page:page) else {
-                    if navigation != nil, let first = links.first, let last = links.last,
-                       let edge = searches[window,default:SidebarSearch()].next(first:first.0,last:last.0) {
-                        let anchor = edge == last.0 ? last.1 : first.1
-                        if AXUIElementPerformAction(anchor,"AXScrollToVisible" as CFString) == .success {
-                            scrolled = true
-                        }
-                    }
-                    continue
-                }
-                if windows.count > 1 { AXUIElementPerformAction(window,kAXRaiseAction as CFString) }
-                guard AXUIElementPerformAction(link,kAXPressAction as CFString) == .success else {
+            }
+            let action = try navigation.step(frontmost:frontmost,focused:window,page:current?.1,alreadyOpen:other)
+            var scrolled = false
+            switch action {
+            case .wait: break
+            case .confirmed:
+                guard let window, isFocused(window,in:app),
+                      let (_,url) = hub(window), let page = current?.1,
+                      conversation(url,on:page) == target, isFocused(window,in:app) else {
                     throw Failure.unconfirmed
                 }
-                pressed = true
+                return
+            case .raise(let other):
+                guard let window, isFocused(window,in:app),
+                      AXUIElementPerformAction(other,kAXRaiseAction as CFString) == .success else {
+                    throw Failure.unconfirmed
+                }
+            case .search:
+                guard let window, let (web,page) = current else { throw Failure.unconfirmed }
+                try search.checkPage(conversation(page,on:page))
+                if let root = children(web).first, let pane = children(root).first {
+                    let sidebarRoot = sidebar(pane)
+                    var links = Links()
+                    // Older builds have an unlabelled pane. Only scroll an
+                    // identified sidebar and recheck focus after traversing it.
+                    let link = links.find(target,in:sidebarRoot ?? pane,page:page)
+                    guard isFocused(window,in:app), let fresh = address(web), fresh.port == page.port else {
+                        throw Failure.unconfirmed
+                    }
+                    try search.checkPage(conversation(fresh,on:page))
+                    if let link {
+                        guard AXUIElementPerformAction(link,kAXPressAction as CFString) == .success else {
+                            throw Failure.unconfirmed
+                        }
+                        navigation.pressed = true
+                    } else if sidebarRoot != nil, let first = links.first, let last = links.last,
+                              let edge = search.next(first:first.0,last:last.0) {
+                        let anchor = edge == last.0 ? last.1 : first.1
+                        scrolled = AXUIElementPerformAction(anchor,"AXScrollToVisible" as CFString) == .success
+                    }
+                }
+                if !navigation.pressed && !scrolled {
+                    misses += 1
+                    if misses >= 7 { throw Failure.missing }
+                }
             }
-            if !pressed && !scrolled && sawHub && attempt >= 6 { throw Failure.missing }
             try await Task.sleep(for:.milliseconds(scrolled ? 240 : 150))
         }
-        throw pressed ? Failure.unconfirmed : (sawHub ? Failure.missing : Failure.unavailable)
+        throw navigation.started ? Failure.unconfirmed : Failure.unavailable
     }
 
     static let bundleID = "com.google.antigravity"
 
     @MainActor static func launchStandalone() async throws -> pid_t {
         let desktop = NSWorkspace.shared
+        // Reopening an already active Electron app can move focus to its
+        // first window while the panel is releasing the keyboard.
+        if let front = desktop.frontmostApplication, front.bundleIdentifier == bundleID,
+           AXIsProcessTrusted(), focusedWindow(AXUIElementCreateApplication(front.processIdentifier)) != nil {
+            return front.processIdentifier
+        }
         let standard = URL(fileURLWithPath:"/Applications/Antigravity.app",isDirectory:true)
         let installed = Bundle(url:standard)?.bundleIdentifier == bundleID
             ? standard : desktop.urlForApplication(withBundleIdentifier:bundleID)

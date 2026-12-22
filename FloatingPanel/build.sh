@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ "$(uname -s)" != Darwin ]]; then
-    echo "Clawd Float requires macOS." >&2
+    echo "Glass Island requires macOS." >&2
     exit 1
 fi
 usage() {
@@ -16,7 +16,7 @@ case "$mode" in
     --package|--test) ;;
     --release)
         cert="$HOME/.config/clawd-studio/signing/clawd-float.cer"
-        [[ -r "$cert" ]] || { echo "Missing Clawd Float certificate: $cert" >&2; exit 1; }
+        [[ -r "$cert" ]] || { echo "Missing Glass Island certificate: $cert" >&2; exit 1; }
         fingerprint=$(/usr/bin/openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha1)
         identity=$(printf '%s' "${fingerprint#*=}" | tr -d :)
         [[ "$identity" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Invalid signing identity" >&2; exit 1; }
@@ -26,23 +26,24 @@ case "$mode" in
 esac
 temp=$(mktemp -d)
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$temp"' EXIT
-name="Clawd Float"
-if [[ "$mode" == --package ]]; then name="Clawd Float Preview"; fi
+name="Glass Island"
+if [[ "$mode" == --package ]]; then name="Glass Island Preview"; fi
 build="$temp/$name.app"
-mkdir -p "$build/Contents/MacOS"
+mkdir -p "$build/Contents/MacOS" "$build/Contents/Resources"
+cp GlassIsland.icns "$build/Contents/Resources/"
 cp Info.plist "$build/Contents/"
+plutil -replace CFBundleName -string "$name" "$build/Contents/Info.plist"
 opts=(-O)
 if [[ "$mode" == --test ]]; then
     opts=(-D TEST test.swift)
     plutil -replace CFBundleIdentifier -string local.clawdstudio.float.tests "$build/Contents/Info.plist"
 elif [[ "$mode" == --package ]]; then
     plutil -replace CFBundleIdentifier -string local.clawdstudio.float.preview "$build/Contents/Info.plist"
-    plutil -replace CFBundleName -string "$name" "$build/Contents/Info.plist"
 elif [[ "$(plutil -extract CFBundleIdentifier raw "$build/Contents/Info.plist")" != local.clawdstudio.float ]]; then
-    echo "Unexpected Clawd Float bundle identifier" >&2
+    echo "Unexpected Glass Island bundle identifier" >&2
     exit 1
 fi
-swiftc main.swift Model.swift Views.swift SharedIsland.swift IslandShortcuts.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/ClawdFloat"
+swiftc main.swift Model.swift Views.swift SharedIsland.swift IslandShortcuts.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/GlassIsland"
 # No implicit keychain access and no ad hoc fallback for a release.
 if [[ "$mode" == --release ]]; then
     /usr/bin/codesign --force --timestamp=none --sign "$identity" "$build"
@@ -53,9 +54,9 @@ else
     /usr/bin/codesign --verify --strict "$build"
 fi
 if [[ "$mode" == --test ]]; then
-    python3 -IB fixture.py "$build/Contents/MacOS/ClawdFloat"
+    python3 -IB fixture.py "$build/Contents/MacOS/GlassIsland"
 else
-    # Packaging never replaces an existing bundle or deploys into ClawdKit.
+    # Packaging never replaces an existing bundle or installs into /Applications.
     cd ..
     mkdir -p .build
     out=$(mktemp -d "$PWD/.build/${mode#--}.XXXXXXXX")

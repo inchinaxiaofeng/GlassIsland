@@ -81,14 +81,46 @@ private enum SignalColor {
             appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? dark : light
         })
     }
-    static let running = adaptive(NSColor(srgbRed:0,green:0.56,blue:0.63,alpha:1),
-                               NSColor(srgbRed:0.22,green:0.95,blue:1,alpha:1))
+    static let quiet = Color.primary.opacity(0.66)
     static let unread = adaptive(NSColor(srgbRed:1,green:0.50,blue:0.02,alpha:1),
                                NSColor(srgbRed:1,green:0.64,blue:0.16,alpha:1))
     static let mail = adaptive(NSColor(srgbRed:0,green:0.44,blue:0.95,alpha:1),
                                NSColor(srgbRed:0.36,green:0.76,blue:1,alpha:1))
-    static let relay = adaptive(NSColor(srgbRed:0.02,green:0.64,blue:0.41,alpha:1),
-                               NSColor(srgbRed:0.30,green:0.95,blue:0.67,alpha:1))
+}
+
+// A highlight sits behind the intrinsic label, outside the bar's layout
+// calculation. Changing unread state never moves a divider or a hit target.
+private struct SignalCapsule: View {
+    let color: Color
+    let lit: Bool
+    let pulse: Board.Highlight?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = Capsule()
+        ZStack {
+            if lit {
+                shape.fill(color.opacity(0.16))
+                shape.fill(LinearGradient(colors:[.white.opacity(0.22),.clear,color.opacity(0.07)],
+                                          startPoint:.top,endPoint:.bottom))
+                shape.strokeBorder(LinearGradient(colors:[.white.opacity(0.72),color.opacity(0.22),.white.opacity(0.38)],
+                                                  startPoint:.top,endPoint:.bottom),lineWidth:0.7)
+            }
+            if !reduceMotion {
+                shape.strokeBorder(color,lineWidth:1.4)
+                    .shadow(color:color.opacity(0.7),radius:2)
+                    .keyframeAnimator(initialValue:0.0,trigger:pulse) { view, amount in
+                        view.opacity(pulse == nil ? 0 : amount)
+                    } keyframes: { _ in
+                        LinearKeyframe(0.95,duration:0.14)
+                        CubicKeyframe(0.0,duration:0.72)
+                    }
+            }
+        }
+        .frame(height:24).padding(.horizontal,-5)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 private struct MailSlot: View {
@@ -96,15 +128,22 @@ private struct MailSlot: View {
     @LocalState private var over = false
     var body: some View {
         if let mail = board.mail {
-            let idleOpacity = board.mode == .compact ? 0.0 : 0.06
+            let compact = board.mode == .compact
+            let unread = mail.online && mail.unread > 0
+            let tint = unread ? SignalColor.mail : SignalColor.quiet
             Button { board.toggleMail() } label: {
                 HStack(spacing:5) {
                     Image(systemName:mail.online ? (mail.unread > 0 ? "envelope.fill" : "envelope") : "wifi.slash")
-                        .foregroundStyle(mail.online ? (board.mode == .compact ? SignalColor.mail : Color.blue) : .secondary)
+                        .foregroundStyle(compact ? tint : (mail.online ? Color.blue : .secondary))
                     Text(mail.online ? countText(mail.unread) : "—").foregroundStyle(.primary)
                 }
-                .frame(minWidth:52,minHeight:board.mode == .compact ? 26 : 30).padding(.horizontal,2)
-                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : idleOpacity)),in:Capsule())
+                .background {
+                    if compact {
+                        SignalCapsule(color:SignalColor.mail,lit:unread,pulse:board.pulse(for:.mail))
+                    }
+                }
+                .frame(minWidth:52,minHeight:compact ? 26 : 30).padding(.horizontal,2)
+                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : (compact ? 0 : 0.06))),in:Capsule())
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
             .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
@@ -118,9 +157,7 @@ private struct MailSlot: View {
 // AppKit dims the native reflections when the panel resigns key. Keep a
 // narrow inner highlight even then, without taking keyboard focus.
 private struct GlassRim: View {
-    let highlight: Board.Highlight?
     @Environment(\.appearsActive) private var active
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius:25,style:.continuous)
@@ -133,17 +170,6 @@ private struct GlassRim: View {
                 .clipShape(shape)
             shape.inset(by:1.4).stroke(.black.opacity(0.12),lineWidth:1.3).blur(radius:1.4)
             shape.strokeBorder(glint,lineWidth:0.8)
-            if !reduceMotion {
-                let color = highlight?.source == .mail ? SignalColor.mail : SignalColor.unread
-                shape.strokeBorder(color,lineWidth:1.6)
-                    .shadow(color:color.opacity(0.8),radius:3)
-                    .keyframeAnimator(initialValue:0.0,trigger:highlight) { view, amount in
-                        view.opacity(amount)
-                    } keyframes: { _ in
-                        LinearKeyframe(0.95,duration:0.14)
-                        CubicKeyframe(0.0,duration:0.72)
-                    }
-            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -155,25 +181,33 @@ private struct Island: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private var status: some View {
+    private func status(spacing:CGFloat = 4) -> some View {
         HStack(spacing:0) {
-            if board.state.waiting > 0 {
-                Label(countText(board.state.waiting),systemImage:"questionmark.bubble.fill")
-                    .labelStyle(IslandLabel(tint:.orange)).foregroundStyle(.orange)
-            } else { Mark() }
+            ZStack {
+                if board.state.waiting > 0 {
+                    Label(countText(board.state.waiting),systemImage:"questionmark.bubble.fill")
+                        .labelStyle(IslandLabel(spacing:spacing,tint:SignalColor.unread))
+                } else { Mark() }
+            }
+            .background {
+                SignalCapsule(color:SignalColor.unread,lit:board.state.waiting > 0,pulse:board.pulse(for:.waiting))
+            }
             if board.online == false {
                 Spacer().frame(width:12)
                 Label("重连中",systemImage:"wifi.slash").foregroundStyle(.orange)
             } else {
                 Spacer(minLength:5)
                 Label(countText(board.state.running),systemImage:"waveform")
-                    .foregroundStyle(.primary).labelStyle(IslandLabel(tint:SignalColor.running))
+                    .labelStyle(IslandLabel(spacing:spacing))
                 Spacer(minLength:5)
                 Label(countText(board.state.unread),systemImage:board.state.unread > 0 ? "tray.fill" : "tray")
-                    .labelStyle(IslandLabel(tint:board.state.unread > 0 ? SignalColor.unread : Color.secondary))
+                    .labelStyle(IslandLabel(spacing:spacing,tint:board.state.unread > 0 ? SignalColor.unread : SignalColor.quiet))
+                    .background {
+                        SignalCapsule(color:SignalColor.unread,lit:board.state.unread > 0,pulse:board.pulse(for:.session))
+                    }
                 Spacer(minLength:5)
                 Label(countText(board.state.remaining),systemImage:"checklist")
-                    .labelStyle(IslandLabel(tint:.primary))
+                    .labelStyle(IslandLabel(spacing:spacing))
             }
             if let f = board.focus {
                 Spacer(minLength:5)
@@ -188,14 +222,17 @@ private struct Island: View {
                 // Keep the divider fixed. Only tighten the type when larger
                 // counts no longer fit at the standard size.
                 ViewThatFits(in:.horizontal) {
-                    status.padding(.horizontal,16)
-                    status.font(.system(size:10,weight:.semibold,design:.rounded))
+                    status().padding(.horizontal,16)
+                    status().font(.system(size:10,weight:.semibold,design:.rounded))
+                        .padding(.horizontal,11)
+                    status(spacing:2).font(.system(size:9,weight:.semibold,design:.rounded))
                         .padding(.horizontal,11)
                 }
                 .lineLimit(1)
-                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                .frame(width:IslandMetrics.status + (board.focus == nil ? 0 : IslandMetrics.timer))
+                .frame(maxHeight:.infinity)
                 .overlay(Handle(board:board) { board.reveal() })
-                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Clawd Studio · 运行、未读、待办 · 单击展开")
+                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Glass Island · 运行、未读、待办 · 单击展开")
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("等你处理 \(board.state.waiting)，运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
                 .accessibilityAction { board.reveal() }
@@ -208,14 +245,15 @@ private struct Island: View {
                 }
                 if let relay = board.relay {
                     Button { board.showRelay() } label: {
-                        HStack(spacing:5) {
-                            Image(systemName:"arrow.triangle.branch").foregroundStyle(SignalColor.relay)
-                            Text(relay.label).minimumScaleFactor(0.75)
-                        }.lineLimit(1).frame(width:IslandMetrics.relay,height:32).contentShape(Rectangle())
+                        Image(systemName:"arrow.triangle.branch")
+                            .font(.system(size:13,weight:.semibold))
+                            .foregroundStyle(relay.phase == "error" ? Color.red : SignalColor.quiet)
+                            .frame(width:IslandMetrics.relay,height:32).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .overlay(alignment:.leading) { Divider().frame(height:16).allowsHitTesting(false) }
-                        .help("展开 Relay 工作台")
-                        .accessibilityLabel("Relay，" + relay.label)
+                        .help(relay.phase == "idle" ? "展开 Relay 工作台" : "Relay · \(relay.label) · 点击展开")
+                        .accessibilityLabel("Relay")
+                        .accessibilityValue(relay.phase == "idle" ? "空闲" : relay.label)
                 }
             }.frame(height:IslandMetrics.height)
             if let text = board.notice, board.mail?.expanded != true, board.relay?.expanded != true {
@@ -240,9 +278,10 @@ private struct Island: View {
 }
 
 private struct IslandLabel: LabelStyle {
-    let tint:Color
+    let spacing: CGFloat
+    var tint:Color = SignalColor.quiet
     func makeBody(configuration:Configuration) -> some View {
-        HStack(spacing:4) {
+        HStack(spacing:spacing) {
             configuration.icon.foregroundStyle(tint)
             configuration.title.contentTransition(.numericText())
         }.fixedSize()
@@ -288,7 +327,7 @@ private struct Heading: View {
         HStack(spacing:5) {
             HStack(spacing:6) {
                 Mark()
-                Text("CLAWD STUDIO").font(.system(size:11,weight:.heavy,design:.rounded)).tracking(0.8)
+                Text("GLASS ISLAND").font(.system(size:11,weight:.heavy,design:.rounded)).tracking(0.8)
                 Spacer(minLength:0)
             }.frame(height:34).overlay(Handle(board:board,click:board.dismiss)).help("单击收起 · 拖动移位")
             HStack(spacing:1) {
@@ -536,7 +575,7 @@ struct BoardView: View {
         Group {
             if board.mode == .compact {
                 Island(board:board)
-                    .overlay { GlassRim(highlight:board.highlight) }
+                    .overlay { GlassRim() }
             } else { expanded }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).tint(coral)
     }

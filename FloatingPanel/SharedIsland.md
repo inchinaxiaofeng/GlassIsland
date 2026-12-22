@@ -28,6 +28,6 @@ Clawd Float 管理位置、吸附和收起态。Agent Mail Float 保留自己的
 
 ## Relay · 宿主 2.4.0，客户端 1.1.0
 
-宿主在原 host.v1 中附加 `relaySlot: true` 及 `exiting`。只有支持这一能力的宿主才可让 Relay 切换为共享模式。Relay 收到旧版宿主消息时保持独立。Relay 向 `local.clawdstudio.island.relay.v1` 发送 `visible`、`expanded` 两个布尔值、`calls`、`limit` 两个 0 至 500 的整数以及 `phase`。阶段限定为 idle、running、pausing、paused、stopping、stopped、done、error。主机只绘制一个 78 pt 的状态按钮，Relay 仍自行绘制展开面板。
+宿主在原 host.v1 中附加 `relaySlot: true` 及 `exiting`。只有支持这一能力的宿主才可让 Relay 切换为共享模式。Relay 收到旧版宿主消息时保持独立。Relay 向 `local.clawdstudio.island.relay.v1` 发送 `visible`、`expanded` 两个布尔值、`calls`、`limit` 两个 0 至 500 的整数以及 `phase`。阶段限定为 idle、running、pausing、paused、stopping、stopped、done、error。从宿主 2.4.16 起，Relay 入口是宽 42 pt 的图标按钮。状态和进度通过悬停提示和辅助功能提供。Relay 仍自行绘制展开面板。
 
 Relay 仅在最近 6 秒内收到可见且支持 Relay 的宿主心跳时，接受 command.v1 中发给 `relay` 的 show/hide。显隐命令不能传递工作台链接、业务请求或执行代码。共享时 Relay 展开占用宿主位置，收起时不再显示第二个浮窗。收到宿主退出消息或心跳中断时，Relay 恢复独立位置。宿主手动隐藏时只隐藏共享界面。Relay 主动隐藏、退出或断联时，宿主移除其入口。两侧继续独立处理邮箱心跳和 Relay 心跳。
