@@ -17,8 +17,12 @@ struct Session: Decodable, Identifiable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case id, status, source, workspace, workspacePath, createdAt, lastEvent, task, unread, statusSince, updatedAt
+        case conversationTitle, requestPreview, isCLI
     }
     var task: String?
+    var conversationTitle: String?
+    var requestPreview: String?
+    var isCLI: Bool?
     var unread: Bool?
     var statusSince: Double?
     var updatedAt: Double?
@@ -37,6 +41,55 @@ struct Session: Decodable, Identifiable, Equatable {
     var project: String { (workspace as NSString?)?.lastPathComponent ?? "" }
     var isCodex: Bool { source == "codex" || (source == nil && id.hasPrefix("codex:")) }
     var client: String { isCodex ? "Codex" : "Antigravity" }
+
+    struct CardText {
+        let title: String
+        let preview: String?
+        var rowHeight: Int { preview == nil ? 60 : 78 }
+
+        // Older HUDs send raw attachment preambles in task. Never surface
+        // those paths, even when the marker was lost to upstream truncation.
+        private static func clean(_ raw:String?) -> String {
+            guard var text = raw?.trimmingCharacters(in:.whitespacesAndNewlines), !text.isEmpty else { return "" }
+            if text.hasPrefix("# Files mentioned by the user:") {
+                guard let marker = text.range(of:"## My request(?: for Codex)?:",options:.regularExpression) else { return "" }
+                text = String(text[marker.upperBound...])
+            }
+            if let start = text.range(of:"<image name=") { text = String(text[..<start.lowerBound]) }
+            let value = text.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+            return value == "等待新任务" ? "" : value
+        }
+
+        init(_ session:Session) {
+            var name = Self.clean(session.conversationTitle)
+            // An explicit empty preview suppresses the raw task.
+            let request = Self.clean(session.requestPreview ?? session.task)
+            if name.isEmpty, session.commandLine,
+               let path = session.workspacePath ?? session.workspace {
+                let parts = path.split(separator:"/")
+                if parts.count >= 3, parts[parts.count-2] == "workspaces",
+                   let leaf = parts.last, leaf.allSatisfy({ $0.isNumber }) {
+                    name = "\(parts[parts.count-3]) · \(leaf)"
+                }
+            }
+            if name.isEmpty {
+                title = request.isEmpty ? "会话 " + String((session.conversationID ?? session.id).suffix(8)) : request
+                preview = nil
+            } else {
+                title = name
+                preview = request.isEmpty || request == name ? nil : request
+            }
+        }
+    }
+    var cardText: CardText { CardText(self) }
+    var targetBadge: String? {
+        if case .terminal = target { return nil } // Already identified by the CLI label.
+        return target?.badge
+    }
+    var commandLine: Bool {
+        if case .terminal = target { return true }
+        return isCLI == true
+    }
 
     // Only the local tracker prefix is stripped. Never use a URL supplied by
     // the event itself, or substitute a potentially ambiguous project name.
@@ -277,7 +330,7 @@ final class Board: ObservableObject {
         }
         let rowHeight: Int
         if tab == .sessions {
-            rowHeight = state.sessions.reduce(0) { $0 + (($1.task?.count ?? 0) > 16 ? 78 : 60) }
+            rowHeight = state.sessions.reduce(0) { $0 + $1.cardText.rowHeight }
         } else {
             rowHeight = state.todos.reduce(0) { $0 + ($1.title.count > 18 ? 79 : 62) }
         }

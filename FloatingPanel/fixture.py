@@ -85,10 +85,13 @@ with tempfile.TemporaryDirectory() as tmp:
         """)
         for number, cwd in [(1, "/work/shared"), (3, "/work/shared"), (4, "/work/only"),
                             (5, "/work/gone"), (6, "/work/archive"), (7, "/work/child"),
-                            (14, "/work/only"), (15, "/work/exec")]:
-            file = codex / ("rollout-test-" + uid(number) + ".jsonl")
+                            (14, "/work/only"), (15, "/work/exec"), (16, "/work/wrong"),
+                            (17, "/work/bad"), (18, "/work/swapped")]:
+            suffix = {4: "_" + uid(104), 17: "_bad", 18: "_" + uid(118)}.get(number, "")
+            file = codex / ("rollout-test-" + uid(number) + suffix + ".jsonl")
             if number != 5:
-                file.touch()
+                owner = {16: uid(1), 18: uid(118)}.get(number, uid(number))
+                file.write_text(json.dumps({"type":"session_meta","payload":{"id":owner}}) + "\n")
             index.execute("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)",
                           (uid(number), number == 6, str(file), cwd, 1000, 1100, uid(4) if number == 7 else None,
                            "exec" if number == 15 else "vscode",
@@ -97,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp:
         index.executemany("INSERT INTO thread_spawn_edges VALUES (?,?)", [(uid(9),uid(10)), (uid(10),uid(9))])
     with sqlite3.connect(codex / "thread_history_1.sqlite") as history:
         history.execute("CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, rollout_byte_offset INTEGER, started_at INTEGER, status TEXT, rollout_ordinal INTEGER)")
-        history.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", (uid(4), "turn4", 0, int(time.time()), "inProgress", 1))
+        history.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", (uid(104), "turn4", 0, int(time.time()), "inProgress", 1))
         history.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", (uid(1), "turn1", 0, int(time.time()), "inProgress", 1))
     scripts = root / ".gemini/config/scripts"
     scripts.mkdir(parents=True)

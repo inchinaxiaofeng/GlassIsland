@@ -363,41 +363,61 @@ private struct SessionTile: View {
         default: return session.active ? coral : .secondary
         }
     }
+    private var timeLabel: some View {
+        Group {
+            if let since = session.statusSince ?? session.updatedAt {
+                let date = Date(timeIntervalSince1970:since)
+                Text(date,style:session.active ? .timer : .time)
+                    .font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
+                    .frame(width:57,alignment:.trailing).lineLimit(1)
+            }
+        }
+    }
     var body: some View {
+        let text = session.cardText
+        let description = [text.title,text.preview].compactMap { $0 }.joined(separator:"\n")
+        let action = session.target?.title ?? "在 Antigravity 中打开"
+        let project = session.project
         Button { Task { await board.jump(session) } } label: {
             HStack(alignment:.top,spacing:9) {
                 Image(systemName:session.waiting ? "bubble.left.fill" : session.active ? "waveform" : (session.status == "ERROR" ? "exclamationmark.circle.fill" : "bubble.left.fill"))
                     .foregroundStyle(tint).frame(width:23,height:23).background(tint.opacity(0.1),in:Circle())
-                VStack(alignment:.leading,spacing:5) {
+                VStack(alignment:.leading,spacing:3) {
                     HStack(spacing:5) {
-                        Text(session.client).fontWeight(.semibold)
-                        Text(session.project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        Text(session.client).fontWeight(.semibold).fixedSize()
+                        if session.commandLine {
+                            Text("命令行").foregroundStyle(.secondary).fixedSize()
+                        }
+                        if !project.isEmpty && project != "-" && project != text.title && !text.title.hasSuffix(" · " + project) {
+                            Text(project).truncationMode(.middle).foregroundStyle(.secondary)
+                        }
                         Spacer(minLength:2)
                         if session.unread == true { Circle().fill(coral).frame(width:6,height:6) }
-                        if let badge = session.target?.badge {
+                        if let badge = session.targetBadge {
                             Text(badge).foregroundStyle(.secondary).fixedSize()
                         }
-                        Text(session.label).foregroundStyle(tint).fontWeight(.medium)
+                        Text(session.label).foregroundStyle(tint).fontWeight(.medium).fixedSize()
                         Image(systemName:session.isCodex && session.link == nil ? "info.circle" : "arrow.up.right")
                             .font(.system(size:10,weight:.medium)).foregroundStyle(.secondary)
                     }.font(.system(size:11))
-                    HStack(alignment:.bottom,spacing:6) {
-                        Text(session.task.flatMap { $0.isEmpty ? nil : $0 } ?? "等待新任务")
-                            .font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                        Spacer(minLength:1)
-                        if let since = session.statusSince ?? session.updatedAt {
-                            let date = Date(timeIntervalSince1970:since)
-                            Text(date,style:session.active ? .timer : .time)
-                                .font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
-                                .frame(width:57,alignment:.trailing).lineLimit(1)
+                    HStack(spacing:6) {
+                        Text(text.title).font(.system(size:13,weight:.bold))
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                        if text.preview == nil { timeLabel }
+                    }
+                    if let preview = text.preview {
+                        HStack(spacing:6) {
+                            Text(preview).font(.system(size:12)).foregroundStyle(.primary.opacity(0.76))
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                            timeLabel
                         }
                     }
-                }
+                }.lineLimit(1)
             }.modifier(Tile(accent:session.waiting ? gold : session.unread == true ? coral.opacity(0.65) : nil))
         }.buttonStyle(.plain)
-         .help((session.target?.title ?? "在 Antigravity 中打开") + " · 右键查看更多操作")
+         .help("\(description)\n\(action) · 右键查看更多操作")
          .contextMenu {
-             Button(session.target?.title ?? "在 Antigravity 中打开") { Task { await board.jump(session) } }
+             Button(action) { Task { await board.jump(session) } }
                  .disabled(session.isCodex && session.link == nil)
              if let link = session.link {
                  Button("复制目标会话链接") {

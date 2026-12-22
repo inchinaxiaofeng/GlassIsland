@@ -5,6 +5,7 @@ import Foundation
 actor InputMonitor {
     private struct Cursor {
         let turn: String
+        let path: String
         var offset: UInt64
         var confirmed = false
         var requests = [String:Bool]() // true for async
@@ -40,7 +41,7 @@ actor InputMonitor {
             }
         }
 
-        mutating func scan(_ path: String) throws -> Bool {
+        mutating func scan() throws -> Bool {
             let file = try FileHandle(forReadingFrom:URL(fileURLWithPath:path))
             defer { try? file.close() }
             let end = try file.seekToEnd()
@@ -82,21 +83,21 @@ actor InputMonitor {
                 AND t2.rollout_ordinal > t.rollout_ordinal)
             """
         for row in history.query(sql,String(Int(Date().timeIntervalSince1970)-86400)) ?? [] {
-            let id = row[0]
-            guard let offset = UInt64(row[2]), let saved = state.query("""
-                SELECT rollout_path, cwd, title FROM threads WHERE id = ? AND archived = 0
-                  AND source = 'vscode' AND originator = 'Codex Desktop'
-                """,id)?.first, state.persisted(id,path:saved[0]) else { continue }
-            var cursor = cursors[id].flatMap { $0.turn == row[1] ? $0 : nil } ?? Cursor(turn:row[1],offset:offset)
-            let waiting = (try? cursor.scan(saved[0])) == true
+            guard let offset = UInt64(row[2]), let saved = state.desktopThread(historyID:row[0]) else { continue }
+            let id = saved.id
+            var cursor = cursors[id].flatMap { $0.turn == row[1] && $0.path == saved.path ? $0 : nil }
+                ?? Cursor(turn:row[1],path:saved.path,offset:offset)
+            let waiting = (try? cursor.scan()) == true
             current[id] = cursor
             guard waiting else { continue }
             if let i = rows.firstIndex(where: { $0.isCodex && $0.conversationID == id }) {
                 rows[i].inputRequested = true
             } else {
+                let name = state.query("SELECT name FROM threads WHERE id = ?",id)?.first?.first
                 var card = Session(id:"codex:"+id,status:"RUNNING",source:"codex",
-                    workspace:(saved[1] as NSString).lastPathComponent, workspacePath:saved[1],
-                    task:saved[2].isEmpty ? "请打开会话回复" : saved[2], statusSince:Double(row[3]))
+                    workspace:(saved.cwd as NSString).lastPathComponent, workspacePath:saved.cwd,
+                    conversationTitle:name.flatMap { $0.isEmpty ? nil : $0 } ?? saved.title,
+                    requestPreview:"", statusSince:Double(row[3]))
                 card.target = state.resolve(card)
                 if card.target == .exact(id) { card.inputRequested = true; rows.append(card) }
             }

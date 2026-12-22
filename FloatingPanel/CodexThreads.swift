@@ -85,10 +85,62 @@ final class CodexThreads {
         }
     }
 
+    private struct Header: Decodable {
+        struct Payload: Decodable { let id: UUID }
+        let type: String
+        let payload: Payload
+    }
+
+    // The suffix identifies a history segment, never a desktop destination.
+    // Only accept the indexed owner's ID in the thread position and in the
+    // first record. Bound reads even for a damaged file without a newline.
+    func verifiedHistoryID(_ id:String, path:String) -> String? {
+        guard let owner = UUID(uuidString:id), owner.uuidString.lowercased() == id,
+              path.hasPrefix("/"), path.hasSuffix(".jsonl") else { return nil }
+        let url = URL(fileURLWithPath:path)
+        let stem = url.deletingPathExtension().lastPathComponent
+        let historyID: String
+        if stem.hasSuffix("-" + id) {
+            historyID = id
+        } else {
+            guard let separator = stem.lastIndex(of:"_"), stem[..<separator].hasSuffix("-" + id) else { return nil }
+            let suffix = String(stem[stem.index(after:separator)...])
+            guard UUID(uuidString:suffix)?.uuidString.lowercased() == suffix else { return nil }
+            historyID = suffix
+        }
+        guard (try? url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
+              let file = try? FileHandle(forReadingFrom:url) else { return nil }
+        defer { try? file.close() }
+        var line = Data()
+        while line.count < 1_048_576 {
+            guard let chunk = try? file.read(upToCount:32_768), !chunk.isEmpty else { break }
+            if let end = chunk.firstIndex(of:10) {
+                line.append(chunk[..<end])
+                break
+            }
+            line.append(chunk)
+        }
+        guard let header = try? JSONDecoder().decode(Header.self,from:line),
+              header.type == "session_meta", header.payload.id == owner else { return nil }
+        return historyID
+    }
+
     func persisted(_ id:String, path:String) -> Bool {
-        guard let uuid = UUID(uuidString:id), uuid.uuidString.lowercased() == id,
-              path.hasPrefix("/"), path.hasSuffix("-" + id + ".jsonl") else { return false }
-        return FileManager.default.isReadableFile(atPath:path)
+        verifiedHistoryID(id,path:path) != nil
+    }
+
+    // A rotated rollout is keyed by its second UUID in thread_turns, while
+    // threads, HUD cards and codex:// links retain the original ID.
+    func desktopThread(historyID:String) -> (id:String,path:String,cwd:String,title:String)? {
+        guard UUID(uuidString:historyID)?.uuidString.lowercased() == historyID,
+              let matches = query("""
+                SELECT id, rollout_path, cwd, title FROM threads
+                WHERE archived = 0 AND source = 'vscode' AND originator = 'Codex Desktop'
+                  AND (id = ?1 OR rollout_path GLOB '*_' || ?1 || '.jsonl')
+                """,historyID) else { return nil }
+        let owners = matches.filter { verifiedHistoryID($0[0],path:$0[1]) == historyID }
+        guard owners.count == 1, let row = owners.first else { return nil }
+        return (row[0],row[1],row[2],row[3])
     }
 
     func resolve(_ session:Session) -> CodexTarget {

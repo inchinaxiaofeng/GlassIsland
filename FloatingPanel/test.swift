@@ -31,6 +31,24 @@ extension PanelApp {
                     context:nil,eventNumber:0,clickCount:type == .mouseMoved ? 0 : 1,pressure:0)!
                 panel.sendEvent(event)
             }
+            let titleCard = try! JSONDecoder().decode(Session.self,from:Data(#"{"id":"example","status":"RUNNING","conversationTitle":"原始标题","requestPreview":"最新请求","task":"旧请求","isCLI":true}"#.utf8))
+            verify(titleCard.cardText.title == "原始标题" && titleCard.cardText.preview == "最新请求" &&
+                   titleCard.commandLine && titleCard.cardText.rowHeight == 78,"decode separate title, request and CLI without growing the two-line card")
+            var sampleCard = titleCard
+            sampleCard.requestPreview = ""
+            verify(sampleCard.cardText.preview == nil && sampleCard.cardText.rowHeight == 60,"explicit empty preview suppresses stale task")
+            sampleCard.requestPreview = "  原始标题\n"
+            verify(sampleCard.cardText.preview == nil,"do not repeat normalized title")
+            sampleCard.conversationTitle = nil
+            sampleCard.workspacePath = "/work/历史记录容错-深度4/workspaces/3"
+            sampleCard.requestPreview = ""
+            verify(sampleCard.cardText.title == "历史记录容错-深度4 · 3","numeric CLI workspace identifies its run")
+            var legacy = Session(id:"legacy",status:"DONE",task:"# Files mentioned by the user:\n/path/hidden.png\n## My request for Codex:\n检查导出\n<image name=\"[Image #1]\"></image>")
+            verify(legacy.cardText.title == "检查导出" && legacy.cardText.preview == nil,"legacy attachment wrapper stripped")
+            legacy.task = "# Files mentioned by the user:\n/path/hidden.png"
+            verify(!legacy.cardText.title.contains("hidden.png"),"truncated attachment list is not a request")
+            legacy.task = "等待新任务"
+            verify(legacy.cardText.title == "会话 legacy","no fabricated idle message for an unnamed card")
             // Reproduce a laptop anchor that is technically still on the new main screen.
             typealias Display = IslandPlacement.Display
             let laptop = Display(id:"laptop",visible:NSRect(x:0,y:0,width:1470,height:923))
@@ -290,7 +308,7 @@ extension PanelApp {
             try? await Task.sleep(for:.milliseconds(2650))
             verify(board.mode == .expanded && board.message?.contains("邮箱未响应") == true,"no acknowledgement restores panel")
             board.message = nil
-            let workerFile = CodexThreads.home.appendingPathComponent("rollout-test-00000000-0000-0000-0000-000000000004.jsonl")
+            let workerFile = CodexThreads.home.appendingPathComponent("rollout-test-00000000-0000-0000-0000-000000000004_00000000-0000-0000-0000-000000000068.jsonl")
             func append(_ obj: [String:Any], to url:URL) {
                 let handle = try! FileHandle(forWritingTo:url)
                 _ = try! handle.seekToEnd()
@@ -429,6 +447,27 @@ extension PanelApp {
             board.select(.sessions)
             await board.refresh()
             let running = board.state.sessions[0], agy = board.state.sessions[1], done = board.state.sessions[2]
+            if ProcessInfo.processInfo.environment["CLAWD_TEST_PREVIEW"] != nil {
+                let saved = board.state.sessions
+                let now = Date().timeIntervalSince1970
+                var example = running
+                example.workspace = "TreeV3"
+                example.conversationTitle = "树搜索实验记录"
+                example.requestPreview = "对比最近两轮的评测结果"
+                board.state.sessions = [
+                    example,
+                    Session(id:"s2",status:"BG_WAIT",source:"antigravity",workspace:"lark-cli",
+                            conversationTitle:"消息监听与重连",requestPreview:"检查断线后的恢复策略",updatedAt:now-420),
+                    Session(id:"s3",status:"DONE",source:"antigravity",workspace:"lark-cli",
+                            conversationTitle:"飞书日报投递",requestPreview:"整理今天的摘要",unread:true,updatedAt:now-900),
+                    Session(id:"s4",status:"DONE",source:"antigravity",workspace:"3",
+                            conversationTitle:"历史记录容错-深度4 · 3",requestPreview:"",isCLI:true,updatedAt:now-1800)
+                ]
+                layout()
+                await capture("cards")
+                board.state.sessions = saved
+                layout()
+            }
             verify(running.project == done.project && running.link != done.link,"same project, distinct links")
             verify(running.link?.absoluteString == "codex://threads/00000000-0000-0000-0000-000000000001","Codex thread URL")
             verify(agy.link == nil,"never send agent UUIDs to the Gemini chat URL handler")
@@ -491,6 +530,15 @@ extension PanelApp {
                 return s
             }
             let only = worker(11,"/work/only")
+            let rotated = worker(4)
+            verify(rotated.target == .exact(rotated.conversationID!) && rotated.link?.lastPathComponent == rotated.conversationID,
+                   "rotated rollout links to the desktop thread and never its history suffix")
+            verify(codex.desktopThread(historyID:worker(104).conversationID!)?.id == rotated.conversationID &&
+                   codex.desktopThread(historyID:rotated.conversationID!) == nil,"current segment alone supplies input-monitor offsets")
+            verify(worker(16).target == .unavailable && worker(18).target == .unavailable,
+                   "neither legacy nor rotated files may borrow another session's metadata")
+            verify(worker(17).target == .unavailable,"malformed rollout suffix rejected")
+            verify(codex.desktopThread(historyID:worker(118).conversationID!) == nil,"wrong owner rejected by input monitor")
             let cli = worker(14)
             verify(cli.link == nil && cli.resumeCommand == "codex resume " + cli.conversationID!,"CLI history is not a desktop destination")
             verify(worker(15).link == nil,"do not open exec workers")
