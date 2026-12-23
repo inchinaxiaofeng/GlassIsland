@@ -1,6 +1,6 @@
 # Glass Island
 
-Glass Island 2.4.19 是原生 macOS 悬浮窗。收起时从左到右显示运行中的会话、未读会话和未完成待办。连接 Agent Mail Float 后，分隔线右侧显示邮箱未读数。
+Glass Island 2.4.20 是原生 macOS 悬浮窗。收起时从左到右显示运行中的会话、未读会话和未完成待办。连接 Agent Mail Float 后，分隔线右侧显示邮箱未读数。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Previews/dark.png">

@@ -1,6 +1,9 @@
 import SwiftUI
 import AppKit
 
+// Use the property wrapper on SDKs that also export a State macro.
+private typealias LocalState<Value> = SwiftUI.State<Value>
+
 // Keep the original HTTPS URL for copying or an explicit web fallback.
 enum MessageLink {
     static func direct(_ url: URL) -> URL? {
@@ -161,10 +164,10 @@ extension Board {
 private struct SuggestionTile:View {
     @ObservedObject var board:Board
     let item:Suggestion
-    @State private var expanded=false
-    @State private var title=""
-    @State private var level="P1"
-    @State private var due=""
+    @LocalState private var expanded=false
+    @LocalState private var title=""
+    @LocalState private var level="P1"
+    @LocalState private var due=""
     func act(_ action:String) {
         var request=["action":action,"source":item.source,"version":item.version]
         if expanded { request["title"]=title;request["level"]=level;request["due"]=due }
@@ -267,7 +270,7 @@ struct DeskTop:View {
 struct DeskSummary:View {
     @ObservedObject var board:Board
     static func day(_ date:Date)->String { let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.dateFormat="yyyy-MM-dd";return f.string(from:date) }
-    @State private var period="今天"
+    @LocalState private var period="今天"
     var body:some View {
         let cal=Calendar(identifier:.iso8601)
         let start=cal.startOfDay(for:Date())
