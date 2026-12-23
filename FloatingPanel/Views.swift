@@ -75,13 +75,38 @@ private struct ClockLabel: View {
 
 private func countText(_ value:Int) -> String { value > 99 ? "99+" : String(value) }
 
-private enum SignalColor {
+enum SignalColor {
     private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
         Color(nsColor:NSColor(name:nil) { appearance in
             appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? dark : light
         })
     }
     static let quiet = Color.primary.opacity(0.66)
+    // Keep project names independent of status and unread indicators.
+    private static let blueProject = adaptive(NSColor(srgbRed:0.10,green:0.34,blue:0.65,alpha:1),
+                                           NSColor(srgbRed:0.49,green:0.76,blue:1,alpha:1))
+    private static let purpleProject = adaptive(NSColor(srgbRed:0.44,green:0.24,blue:0.66,alpha:1),
+                                       NSColor(srgbRed:0.80,green:0.66,blue:1,alpha:1))
+    private static let otherProjects = [blueProject, purpleProject,
+        adaptive(NSColor(srgbRed:0.61,green:0.19,blue:0.42,alpha:1), NSColor(srgbRed:0.98,green:0.65,blue:0.82,alpha:1)),
+        adaptive(NSColor(srgbRed:0.12,green:0.39,blue:0.46,alpha:1), NSColor(srgbRed:0.53,green:0.83,blue:0.89,alpha:1)),
+        adaptive(NSColor(srgbRed:0.27,green:0.30,blue:0.63,alpha:1), NSColor(srgbRed:0.67,green:0.72,blue:1,alpha:1)),
+        adaptive(NSColor(srgbRed:0.38,green:0.32,blue:0.48,alpha:1), NSColor(srgbRed:0.83,green:0.76,blue:0.91,alpha:1))
+    ]
+    static func project(_ session: Session) -> Color {
+        guard session.isCodex else { return .secondary }
+        return projectName(session.project)
+    }
+    static func projectName(_ value:String) -> Color {
+        let name = value.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        switch name {
+        case "", "/", "-": return .secondary
+        default:
+            // Swift's hashValue changes between launches.
+            let key = name.utf8.reduce(UInt32(0)) { ($0 &* 31) &+ UInt32($1) }
+            return otherProjects[Int(key) % otherProjects.count]
+        }
+    }
     static let unread = adaptive(NSColor(srgbRed:1,green:0.50,blue:0.02,alpha:1),
                                NSColor(srgbRed:1,green:0.64,blue:0.16,alpha:1))
     static let mail = adaptive(NSColor(srgbRed:0,green:0.44,blue:0.95,alpha:1),
@@ -314,7 +339,7 @@ private struct Heading: View {
     @ObservedObject var board: Board
     func segment(_ tab: Tab, _ n: Int) -> some View {
         Button { board.select(tab) } label: {
-            Text(tab == .sessions && board.state.waiting > 0 ? "待处理 \(countText(board.state.waiting))" : "\(tab.rawValue) \(n)").monospacedDigit()
+            Text(tab == .sessions && board.state.waiting > 0 ? "待处理 \(countText(board.state.waiting))" : (tab == .summary ? tab.rawValue : "\(tab.rawValue) \(n)")).monospacedDigit()
                 .font(.system(size:12,weight:board.tab == tab ? .semibold : .regular))
                 .foregroundStyle(board.tab == tab ? Color.primary : Color.secondary)
                 .frame(width:63,height:25)
@@ -327,12 +352,13 @@ private struct Heading: View {
         HStack(spacing:5) {
             HStack(spacing:6) {
                 Mark()
-                Text("GLASS ISLAND").font(.system(size:11,weight:.heavy,design:.rounded)).tracking(0.8)
+                Text(board.hasDesk ? "GLASS" : "GLASS ISLAND").lineLimit(1).font(.system(size:11,weight:.heavy,design:.rounded)).tracking(0.8)
                 Spacer(minLength:0)
             }.frame(height:34).overlay(Handle(board:board,click:board.dismiss)).help("单击收起 · 拖动移位")
             HStack(spacing:1) {
                 segment(.sessions, board.state.running)
                 segment(.todos, board.state.remaining)
+                if board.hasDesk { segment(.summary, 0) }
             }.padding(3).background(.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:11))
             Glyph(icon:"chevron.up",tip:"收起  Esc · 切换应用  Tab / ⇧Tab") { board.dismiss() }
         }
@@ -389,7 +415,7 @@ private struct SessionTile: View {
                             Text("命令行").foregroundStyle(.secondary).fixedSize()
                         }
                         if !project.isEmpty && project != "-" && project != text.title && !text.title.hasSuffix(" · " + project) {
-                            Text(project).truncationMode(.middle).foregroundStyle(.secondary)
+                            Text(project).truncationMode(.middle).foregroundStyle(SignalColor.project(session))
                         }
                         Spacer(minLength:2)
                         if session.unread == true { Circle().fill(coral).frame(width:6,height:6) }
@@ -483,6 +509,14 @@ private struct TodoTile: View {
                     .strikethrough(todo.done).foregroundStyle(todo.done ? .secondary : .primary)
                 HStack(spacing:7) {
                     Priority(level:todo.priority)
+                    if let meta=board.meta(todo.id) {
+                        if meta.following && !todo.done { Text("跟进中").foregroundStyle(.orange) }
+                        if !meta.project.isEmpty { Text(meta.project).lineLimit(1).foregroundStyle(SignalColor.projectName(meta.project)) }
+                        if !meta.url.isEmpty, let url=URL(string:meta.url) {
+                            SourceButton(board:board, url:url, label:"原文 ↗")
+                        }
+                        if todo.due_time.isEmpty && !meta.due.isEmpty { Text(meta.due).foregroundStyle(String(meta.due.prefix(10)) < board.desk.date ? Color.red : .secondary) }
+                    }
                     if !todo.due_time.isEmpty {
                         Label(todo.due_time,systemImage:"clock").foregroundStyle(late ? Color.red : (todo.due_state == "soon" ? .orange : .secondary))
                     }
@@ -508,6 +542,11 @@ private struct TodoTile: View {
             !todo.done && board.drop(items,priority:todo.priority,before:todo.id,after:point.y > 28)
         } isTargeted: { targeted = $0 }
         .contextMenu {
+            if board.hasDesk && !todo.done {
+                Button(board.meta(todo.id)?.following == true ? "移回待办" : "标为跟进中") {
+                    Task { await board.refreshDesk(force:true,request:["action":"follow","id":String(todo.id)]) }
+                }
+            }
             Button("编辑任务") { board.edit(todo) }
             Button(todo.done ? "恢复任务" : "标为完成") { Task { await board.toggle(todo) } }
             if !todo.done {
@@ -674,7 +713,19 @@ struct BoardView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if (board.tab == .sessions ? board.state.sessions.isEmpty : board.state.todos.isEmpty) {
+        if board.tab == .summary {
+            DeskSummary(board:board)
+        } else if board.tab == .todos && board.hasDesk {
+            ScrollView {
+                LazyVStack(spacing:8) {
+                    DeskTop(board:board)
+                    if board.visibleRows.isEmpty {
+                        Text("此分组暂无任务").font(.caption).foregroundStyle(.secondary).padding()
+                    }
+                    ForEach(board.visibleRows) { t in TodoTile(todo:t,board:board) }
+                }
+            }
+        } else if (board.tab == .sessions ? board.state.sessions.isEmpty : board.state.todos.isEmpty) {
             VStack(spacing:9) {
                 Image(systemName:board.tab == .sessions ? "bubble.left.and.bubble.right" : "checkmark.circle")
                     .font(.system(size:25)).foregroundStyle(coral)

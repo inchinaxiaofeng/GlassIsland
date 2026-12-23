@@ -43,7 +43,7 @@ elif [[ "$(plutil -extract CFBundleIdentifier raw "$build/Contents/Info.plist")"
     echo "Unexpected Glass Island bundle identifier" >&2
     exit 1
 fi
-swiftc main.swift Model.swift Views.swift SharedIsland.swift IslandShortcuts.swift Antigravity.swift CodexThreads.swift Attention.swift "${opts[@]}" -o "$build/Contents/MacOS/GlassIsland"
+swiftc main.swift Model.swift Views.swift SharedIsland.swift IslandShortcuts.swift Antigravity.swift CodexThreads.swift Attention.swift Desk.swift SecondAccount.swift "${opts[@]}" -o "$build/Contents/MacOS/GlassIsland"
 # No implicit keychain access and no ad hoc fallback for a release.
 if [[ "$mode" == --release ]]; then
     /usr/bin/codesign --force --timestamp=none --sign "$identity" "$build"

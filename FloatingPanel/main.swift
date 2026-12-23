@@ -207,6 +207,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             while !Task.isCancelled {
                 await board.tick()
                 await board.refresh()
+                if board.hasDesk { Task { await board.refreshDesk() } }
                 try? await Task.sleep(for:.seconds(!manuallyHidden || board.focus != nil ? 1 : 5))
             }
         }

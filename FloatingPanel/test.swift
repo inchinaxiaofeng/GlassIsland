@@ -19,6 +19,30 @@ extension PanelApp {
                 v.cacheDisplay(in:v.bounds,to:rep)
                 try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:path+"-"+name+".png"))
             }
+            for path in ["chat/open?openChatId=oc_demo&position=48",
+                         "thread/open?open_chat_id=oc_demo&open_thread_id=omt_demo&openchatid=oc_demo&openthreadid=omt_demo&thread_position=9"] {
+                let link = URL(string:"https://applink.feishu.cn/client/" + path)!
+                verify(MessageLink.direct(link)?.absoluteString == "feishu://applink.feishu.cn/client/" + path,
+                       "Feishu direct link keeps chat or thread position")
+            }
+            for invalid in ["file:///example.html", "https://applink.feishu.cn.other.example/client/chat/open?a=b",
+                            "https://applink.feishu.cn/client/other/open?a=b","https://applink.feishu.cn/client/chat/open"] {
+                verify(MessageLink.direct(URL(string:invalid)!) == nil,"leave other links alone")
+            }
+            do {
+                let sample = Session(id:"codex:sample",status:"RUNNING",source:"codex",workspace:"orchard",task:"查看回归记录")
+                let done = Session(id:"codex:done",status:"DONE",source:"codex",workspace:sample.workspace,task:"更新任务看板",unread:true)
+                let ai = Session(id:"codex:ai",status:"DONE",source:"codex",workspace:"atlas-kit",task:"整理本周工作",unread:true)
+                verify(SignalColor.project(sample) == SignalColor.project(done) &&
+                       SignalColor.project(sample) != SignalColor.project(ai),"Codex project color ignores status and unread marks")
+                var other = sample
+                other.source = "antigravity"
+                verify(SignalColor.project(other) == .secondary &&
+                       SignalColor.project(Session(id:"codex:none",status:"DONE")) == .secondary,"neutral non-Codex and missing labels")
+            }
+            let command = SecondAccount.executable + " --user-data-dir=" + SecondAccount.desktop.path
+            verify(SecondAccount.matches(command) && !SecondAccount.matches(SecondAccount.executable) && !SecondAccount.matches(command+"-copy"),"only the exact second desktop profile")
+            verify(SecondAccount.uniquePID([]) == nil && SecondAccount.uniquePID([1,2]) == nil && SecondAccount.uniquePID([7]) == 7,"no default for absent or ambiguous instance")
             verify(Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String == "Glass Island" &&
                    Bundle.main.executableURL?.lastPathComponent == "GlassIsland" &&
                    panel.title == "Glass Island" && item.button?.toolTip == "Glass Island","consistent Glass Island identity")
@@ -366,6 +390,34 @@ extension PanelApp {
             board.select(.todos)
             verify(board.mode == .expanded && board.size.height <= 630,"explicit tab selection")
             verify(roundedPanel() && panel.hasShadow,"reopening to-dos restores expanded corners")
+            board.hasDesk = true
+            board.desk.date = DeskSummary.day(Date())
+            let pendingCount = board.state.remaining
+            board.desk.items = [Suggestion(source:"om_demo",version:"ab",title:"确认演示范围",level:"P1",project:"Orchard",origin:"项目群",note:"确认范围",due:"",url:"",previous:"",closed:false)]
+            verify(board.visibleRows.count == pendingCount,"suggestions do not count as tasks")
+            if let path = ProcessInfo.processInfo.environment["CLAWD_TEST_PREVIEW"] {
+                let content = VStack(spacing:10) {
+                    DeskTop(board:self.board)
+                }.padding().frame(width:380).background(Color(nsColor:.windowBackgroundColor))
+                let renderer = ImageRenderer(content:content)
+                renderer.scale = 2
+                let bitmap = NSBitmapImageRep(cgImage:renderer.cgImage!)
+                try! bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:path+"-inbox.png"))
+            }
+            board.deskFilter = .follow
+            verify(board.visibleRows.isEmpty, "follow filter excludes unmarked tasks")
+            board.deskFilter = .done
+            verify(board.visibleRows.allSatisfy { $0.done }, "completed filter")
+            board.deskFilter = .all
+            let point = NSPoint(x:panel.frame.width-80,y:panel.frame.height-28)
+            await pause()
+            mouse(.leftMouseDown,at:point)
+            mouse(.leftMouseUp,at:point)
+            await capture("summary")
+            verify(board.tab == .summary && board.mode == .expanded,"open summary")
+            board.select(.todos)
+            board.desk = DeskData()
+            board.hasDesk = false
             await capture("todos")
             panel.appearance = NSAppearance(named:.aqua)
             await capture("light")

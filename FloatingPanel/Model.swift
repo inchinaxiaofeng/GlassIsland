@@ -152,7 +152,7 @@ struct Draft: Equatable {
     }
 }
 
-enum Tab: String { case sessions = "会话", todos = "待办" }
+enum Tab: String { case sessions = "会话", todos = "待办", summary = "工作总结" }
 enum Mode { case compact, expanded }
 
 enum IslandMetrics {
@@ -301,14 +301,27 @@ final class Board: ObservableObject {
     private var messageTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var loading = false
-    private var revision = 0
+    var revision = 0
+    @Published var desk = DeskData()
+    @Published var deskFilter: DeskFilter = .all
+    @Published var inboxOpen = true
+    @Published var moreInbox = false
+    @Published var deskError = false
+    var deskReading = false
+    var lastDesk = Date.distantPast
+    var deskVersion = 0
+    #if TEST
+    var hasDesk = false
+    #else
+    let hasDesk = FileManager.default.isReadableFile(atPath:Board.deskScript.path)
+    #endif
     let token = UUID().uuidString
     private let prefs = UserDefaults.standard
     private var ranks: [Int] = []
     init() {
         #if !TEST
         ranks = prefs.array(forKey: "todoOrder") as? [Int] ?? []
-        if let raw = prefs.string(forKey: "tab"), let saved = Tab(rawValue: raw) { tab = saved }
+        if let raw = prefs.string(forKey: "tab"), let saved = Tab(rawValue: raw) { tab = saved == .summary && !hasDesk ? .todos : saved }
         #endif
     }
 
@@ -334,7 +347,8 @@ final class Board: ObservableObject {
         } else {
             rowHeight = state.todos.reduce(0) { $0 + ($1.title.count > 18 ? 79 : 62) }
         }
-        let list = max(110, min(435, rowHeight))
+        let extra = hasDesk && tab == .todos ? 95 + (desk.items.isEmpty ? 0 : 310) : 0
+        let list = tab == .summary ? 395 : max(110, min(435, rowHeight + extra))
         var h = CGFloat(list + 110 + (tab == .todos ? 33 : 0))
         if draft != nil { h += 94 }
         if focus != nil { h += 38 }
@@ -353,6 +367,7 @@ final class Board: ObservableObject {
     func select(_ tab: Tab) {
         if tab != self.tab && draft != nil { hint("请先保存或取消编辑"); return }
         self.tab = tab
+        if hasDesk && tab != .sessions { Task { await refreshDesk(force:true) } }
         deleteTarget = nil
         #if !TEST
         prefs.set(tab.rawValue, forKey: "tab")
@@ -440,12 +455,14 @@ final class Board: ObservableObject {
         defer { saving = false; layout() }
         do {
             try await action()
+            if hasDesk { await refreshDesk(force:true) }
             do { apply(try await service.snapshot()) } catch { online = false }
         } catch { hint("操作未确认，请检查连接和列表状态") }
     }
 
     func edit(_ todo: Todo? = nil) {
         guard draft == nil, !saving, deleteTarget == nil else { return }
+        if todo == nil && hasDesk { deskFilter = .all }
         select(.todos)
         draft = Draft(todo)
         layout()
@@ -489,7 +506,15 @@ final class Board: ObservableObject {
             let target = CodexThreads().resolve(s)
             guard target == s.target else { hint("会话状态已变化，请刷新后重试"); await refresh(); return }
             guard let url = s.link else { hint(target.title); return }
-            guard openConversation(url) else {
+            if SecondAccount.enabled {
+                saving = true
+                defer { saving = false }
+                do { try await SecondAccount.open(url) }
+                catch {
+                    hint((error as? SecondAccount.Failure)?.message ?? "未能打开对应桌面")
+                    return
+                }
+            } else if !openConversation(url) {
                 hint("未能打开会话，请右键复制恢复命令")
                 return
             }
