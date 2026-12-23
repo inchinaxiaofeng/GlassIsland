@@ -7,42 +7,76 @@ enum Antigravity {
     enum Failure: String, Error {
         case unavailable = "无法连接 Antigravity，请检查安装或登录"
         case missing = "侧栏未找到会话，请展开项目或显示更多后重试"
-        case terminal = "命令行会话未在侧栏显示，请回到原终端查看"
+        case terminal = "命令行会话，请右键复制恢复命令"
         case unconfirmed = "未能确认会话切换，已保留未读状态"
     }
 
-    static func destination(_ id: UUID, database: URL) -> (id: UUID, terminal: Bool) {
-        var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
-        // When the writer closes, its WAL and shared-memory sidecars disappear.
-        // Read a short-lived snapshot in that case without creating sidecars.
-        let wal = database.path + "-wal"
-        let path = FileManager.default.fileExists(atPath:wal)
-            ? database.path : database.absoluteString + "?mode=ro&immutable=1"
-        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { return (id,false) }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        // Older indexes have no source column but can still resolve parents.
-        let query = " FROM conversation_summaries WHERE conversation_id = ?"
-        guard sqlite3_prepare_v2(db, "SELECT parent_conversation_id, source" + query, -1, &stmt, nil) == SQLITE_OK ||
-              sqlite3_prepare_v2(db, "SELECT parent_conversation_id" + query, -1, &stmt, nil) == SQLITE_OK
-        else { return (id,false) }
-        var visited: Set<UUID> = [id]
-        var current = id
-        for _ in 0..<16 {
-            sqlite3_reset(stmt)
-            sqlite3_bind_text(stmt, 1, current.uuidString.lowercased(), -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-            guard sqlite3_step(stmt) == SQLITE_ROW else { return (current,false) }
-            guard let raw = sqlite3_column_text(stmt, 0), let parent = UUID(uuidString:String(cString:raw)) else {
-                let cli = sqlite3_column_count(stmt) > 1 &&
-                    sqlite3_column_text(stmt,1).map { String(cString:$0) } == "CORTEX_TRAJECTORY_SOURCE_CLI"
-                return (current,cli)
-            }
-            guard visited.insert(parent).inserted else { return (id,false) }
-            current = parent
+    struct Destination: Equatable {
+        let id: UUID
+        let terminal: Bool
+    }
+
+    static var databaseURL: URL {
+        #if TEST
+        let home = URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!)
+        #else
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #endif
+        return home.appendingPathComponent(".gemini/antigravity/conversation_summaries.db")
+    }
+
+    // Reuse one read-only handle and statement across a HUD snapshot. A click
+    // gets a fresh handle, so it can detect a changed parent or CLI source.
+    final class Index {
+        private var db: OpaquePointer?
+        private var stmt: OpaquePointer?
+
+        init(database: URL = databaseURL) {
+            let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
+            // When the writer closes, its WAL and shared-memory sidecars disappear.
+            // Read a short-lived snapshot in that case without creating sidecars.
+            let wal = database.path + "-wal"
+            let path = FileManager.default.fileExists(atPath:wal)
+                ? database.path : database.absoluteString + "?mode=ro&immutable=1"
+            guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { return }
+            // Older indexes have no source column but can still resolve parents.
+            let query = " FROM conversation_summaries WHERE conversation_id = ?"
+            guard sqlite3_prepare_v2(db, "SELECT parent_conversation_id, source" + query, -1, &stmt, nil) == SQLITE_OK ||
+                  sqlite3_prepare_v2(db, "SELECT parent_conversation_id" + query, -1, &stmt, nil) == SQLITE_OK
+            else { return }
         }
-        return (id,false)
+
+        deinit {
+            sqlite3_finalize(stmt)
+            sqlite3_close(db)
+        }
+
+        func destination(_ id: UUID, isCLI: Bool = false) -> Destination {
+            let fallback = Destination(id:id,terminal:isCLI)
+            guard let stmt else { return fallback }
+            defer { sqlite3_reset(stmt) }
+            var visited: Set<UUID> = [id]
+            var current = id
+            for _ in 0..<16 {
+                sqlite3_reset(stmt)
+                sqlite3_bind_text(stmt, 1, current.uuidString.lowercased(), -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                let result = sqlite3_step(stmt)
+                guard result == SQLITE_ROW else {
+                    // A child may point to a parent not yet present in an older index.
+                    guard result == SQLITE_DONE && !isCLI else { return fallback }
+                    return Destination(id:current,terminal:false)
+                }
+                guard let raw = sqlite3_column_text(stmt, 0), let parent = UUID(uuidString:String(cString:raw)) else {
+                    let cli = sqlite3_column_count(stmt) > 1 &&
+                        sqlite3_column_text(stmt,1).map { String(cString:$0) } == "CORTEX_TRAJECTORY_SOURCE_CLI"
+                    // The child’s CLI flag cannot veto a resolved desktop parent.
+                    return Destination(id:current,terminal:cli || (current == id && isCLI))
+                }
+                guard visited.insert(parent).inserted else { return fallback }
+                current = parent
+            }
+            return fallback
+        }
     }
 
     static func conversation(_ url: URL, on page: URL) -> UUID? {
@@ -55,6 +89,8 @@ enum Antigravity {
     }
 
     private static func attribute(_ node: AXUIElement, _ name: String) -> AnyObject? {
+        // AX timeouts apply only to the exact element, not its descendants.
+        AXUIElementSetMessagingTimeout(node,0.3)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success else { return nil }
         return value
@@ -66,9 +102,31 @@ enum Antigravity {
         let value = attribute(node,"AXURL")
         return (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
     }
+    // One budget covers all windows and all virtualized pages for this click.
+    // In-flight synchronous AX calls can finish after the deadline.
+    final class Scan {
+        private let deadline: ContinuousClock.Instant
+        private var remaining: Int
+
+        init(nodes: Int = 2400, duration: Duration = .seconds(4)) {
+            remaining = nodes
+            deadline = .now + duration
+        }
+        func check() throws {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw Failure.unconfirmed }
+        }
+        func visit() throws {
+            try check()
+            guard remaining > 0 else { throw Failure.unconfirmed }
+            remaining -= 1
+        }
+    }
+
     // Electron has a data: shell and a separate loopback hub. Ignore the
     // shell and never descend into a web page nested inside the hub.
-    private static func hub(_ node: AXUIElement, depth: Int = 14) -> (AXUIElement, URL)? {
+    private static func hub(_ node: AXUIElement, scan: Scan, depth: Int = 14) throws -> (AXUIElement, URL)? {
+        try scan.visit()
         guard depth > 0, let role = attribute(node,"AXRole") as? String else { return nil }
         if role == "AXWebArea" {
             guard let page = address(node), page.scheme == "http", page.host == "127.0.0.1",
@@ -77,7 +135,7 @@ enum Antigravity {
         }
         guard ["AXWindow","AXGroup","AXScrollArea","AXSplitGroup"].contains(role) else { return nil }
         for child in children(node).prefix(12) {
-            if let result = hub(child,depth:depth-1) { return result }
+            if let result = try hub(child,scan:scan,depth:depth-1) { return result }
         }
         return nil
     }
@@ -90,6 +148,12 @@ enum Antigravity {
         private var forward = true
         private var initialConversation: UUID?
         private var began = false
+        private var retriedEmptyPane = false
+
+        mutating func retryEmptyPane() throws {
+            guard !retriedEmptyPane else { throw Failure.missing }
+            retriedEmptyPane = true
+        }
 
         mutating func checkPage(_ current: UUID?) throws {
             if began, initialConversation != current { throw Failure.unconfirmed }
@@ -98,20 +162,22 @@ enum Antigravity {
         }
 
         mutating func next(first: UUID, last: UUID) -> UUID? {
-            if forward && down.count < 10 && down.insert(last).inserted { return last }
+            guard first != last else { return nil }
+            if forward && down.count < 3 && down.insert(last).inserted { return last }
             forward = false
-            return up.count < 20 && up.insert(first).inserted ? first : nil
+            return up.count < 5 && up.insert(first).inserted ? first : nil
         }
     }
 
-    private static func sidebar(_ node: AXUIElement, depth: Int = 12) -> AXUIElement? {
+    private static func sidebar(_ node: AXUIElement, scan: Scan, depth: Int = 12) throws -> AXUIElement? {
+        try scan.visit()
         guard depth > 0, let role = attribute(node,"AXRole") as? String,
               ["AXGroup","AXList","AXScrollArea","AXLandmarkNavigation"].contains(role) else { return nil }
         if role == "AXLandmarkNavigation" || ["AXTitle","AXDescription"].contains(where: {
             ["Sidebar","侧边栏","側邊欄"].contains(attribute(node,$0) as? String ?? "")
         }) { return node }
         for child in children(node).prefix(12) {
-            if let result = sidebar(child,depth:depth-1) { return result }
+            if let result = try sidebar(child,scan:scan,depth:depth-1) { return result }
         }
         return nil
     }
@@ -120,7 +186,8 @@ enum Antigravity {
         var first: (UUID,AXUIElement)?
         var last: (UUID,AXUIElement)?
 
-        mutating func find(_ wanted: UUID, in node: AXUIElement, page: URL, depth: Int = 26) -> AXUIElement? {
+        mutating func find(_ wanted: UUID, in node: AXUIElement, page: URL, scan: Scan, depth: Int = 26) throws -> AXUIElement? {
+            try scan.visit()
             let role = attribute(node,"AXRole") as? String
             if role == "AXLink", let url = address(node), let id = conversation(url,on:page) {
                 if id == wanted { return node }
@@ -129,7 +196,7 @@ enum Antigravity {
             }
             guard depth > 0, ["AXGroup","AXList","AXScrollArea","AXLandmarkNavigation"].contains(role ?? "") else { return nil }
             for item in children(node) {
-                if let hit = find(wanted,in:item,page:page,depth:depth-1) { return hit }
+                if let hit = try find(wanted,in:item,page:page,scan:scan,depth:depth-1) { return hit }
             }
             return nil
         }
@@ -191,76 +258,83 @@ enum Antigravity {
         focusedWindow(app) == window && attribute(window,kAXMinimizedAttribute) as? Bool != true
     }
 
-    static func select(pid: pid_t, target: UUID) async throws {
+    @concurrent static func select(pid: pid_t, target: UUID) async throws {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app,0.8)
+        let scan = Scan()
+        AXUIElementSetMessagingTimeout(app,0.3)
         // Electron lazily creates its accessibility tree.
         AXUIElementSetAttributeValue(app,"AXManualAccessibility" as CFString,kCFBooleanTrue)
         var navigation = Navigation<AXUIElement>(target:target)
         var search = SidebarSearch()
-        var misses = 0
-        for _ in 0..<40 {
-            try Task.checkCancellation()
+        while true {
+            try scan.check()
             let frontmost = attribute(app,kAXFrontmostAttribute) as? Bool == true
             let window = frontmost ? focusedWindow(app) : nil
-            let current = window.flatMap { hub($0) }
+            let current = try window.flatMap { try hub($0,scan:scan) }
             var other: AXUIElement?
             if !navigation.started, let (_,page) = current, conversation(page,on:page) != target {
                 let windows = attribute(app,kAXWindowsAttribute) as? [AXUIElement] ?? []
-                other = windows.first {
+                other = try windows.first {
+                    try scan.check()
                     guard $0 != window, attribute($0,kAXMinimizedAttribute) as? Bool != true,
-                          let (_,url) = hub($0) else { return false }
+                          let (_,url) = try hub($0,scan:scan) else { return false }
                     return conversation(url,on:url) == target
                 }
             }
+            try scan.check()
             let action = try navigation.step(frontmost:frontmost,focused:window,page:current?.1,alreadyOpen:other)
             var scrolled = false
             switch action {
             case .wait: break
             case .confirmed:
                 guard let window, isFocused(window,in:app),
-                      let (_,url) = hub(window), let page = current?.1,
+                      let (_,url) = try hub(window,scan:scan), let page = current?.1,
                       conversation(url,on:page) == target, isFocused(window,in:app) else {
                     throw Failure.unconfirmed
                 }
+                try scan.check()
                 return
             case .raise(let other):
-                guard let window, isFocused(window,in:app),
-                      AXUIElementPerformAction(other,kAXRaiseAction as CFString) == .success else {
+                guard let window, isFocused(window,in:app) else { throw Failure.unconfirmed }
+                try scan.check()
+                guard AXUIElementPerformAction(other,kAXRaiseAction as CFString) == .success else {
                     throw Failure.unconfirmed
                 }
             case .search:
                 guard let window, let (web,page) = current else { throw Failure.unconfirmed }
                 try search.checkPage(conversation(page,on:page))
                 if let root = children(web).first, let pane = children(root).first {
-                    let sidebarRoot = sidebar(pane)
+                    let sidebarRoot = try sidebar(pane,scan:scan)
                     var links = Links()
                     // Older builds have an unlabelled pane. Only scroll an
                     // identified sidebar and recheck focus after traversing it.
-                    let link = links.find(target,in:sidebarRoot ?? pane,page:page)
+                    let link = try links.find(target,in:sidebarRoot ?? pane,page:page,scan:scan)
                     guard isFocused(window,in:app), let fresh = address(web), fresh.port == page.port else {
                         throw Failure.unconfirmed
                     }
                     try search.checkPage(conversation(fresh,on:page))
+                    try scan.check()
                     if let link {
                         guard AXUIElementPerformAction(link,kAXPressAction as CFString) == .success else {
                             throw Failure.unconfirmed
                         }
                         navigation.pressed = true
-                    } else if sidebarRoot != nil, let first = links.first, let last = links.last,
-                              let edge = search.next(first:first.0,last:last.0) {
+                    } else if let first = links.first, let last = links.last {
+                        guard sidebarRoot != nil,
+                              let edge = search.next(first:first.0,last:last.0) else { throw Failure.missing }
                         let anchor = edge == last.0 ? last.1 : first.1
-                        scrolled = AXUIElementPerformAction(anchor,"AXScrollToVisible" as CFString) == .success
+                        guard AXUIElementPerformAction(anchor,"AXScrollToVisible" as CFString) == .success
+                        else { throw Failure.missing }
+                        scrolled = true
                     }
                 }
+                // Allow one retry for a still-loading tree, never for exhausted edges.
                 if !navigation.pressed && !scrolled {
-                    misses += 1
-                    if misses >= 7 { throw Failure.missing }
+                    try search.retryEmptyPane()
                 }
             }
             try await Task.sleep(for:.milliseconds(scrolled ? 240 : 150))
         }
-        throw navigation.started ? Failure.unconfirmed : Failure.unavailable
     }
 
     static let bundleID = "com.google.antigravity"
@@ -269,8 +343,7 @@ enum Antigravity {
         let desktop = NSWorkspace.shared
         // Reopening an already active Electron app can move focus to its
         // first window while the panel is releasing the keyboard.
-        if let front = desktop.frontmostApplication, front.bundleIdentifier == bundleID,
-           AXIsProcessTrusted(), focusedWindow(AXUIElementCreateApplication(front.processIdentifier)) != nil {
+        if let front = desktop.frontmostApplication, front.bundleIdentifier == bundleID {
             return front.processIdentifier
         }
         let standard = URL(fileURLWithPath:"/Applications/Antigravity.app",isDirectory:true)
@@ -291,10 +364,7 @@ enum Antigravity {
     @MainActor static func selectIfAllowed(_ id: UUID, pid: pid_t,
                                           trusted: @MainActor () -> Bool = { AXIsProcessTrusted() }) async throws -> UUID? {
         guard trusted() else { return nil }
-        let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/conversation_summaries.db")
-        let target = destination(id,database:database)
-        do { try await select(pid:pid,target:target.id) }
-        catch Failure.missing where target.terminal { throw Failure.terminal }
-        return target.id
+        try await select(pid:pid,target:id)
+        return id
     }
 }

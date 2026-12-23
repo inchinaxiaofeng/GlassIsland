@@ -10,6 +10,7 @@ struct Session: Decodable, Identifiable, Equatable {
     var createdAt: Double?
     var lastEvent: String?
     var target: CodexTarget?
+    var agentTarget: Antigravity.Destination?
     var inputRequested = false
     var waiting: Bool {
         inputRequested || ["WAITING_FOR_INPUT","WAITING_FOR_USER","WAITING_INPUT","AWAITING_USER_INPUT","WAITING_FOR_APPROVAL"].contains(status)
@@ -86,7 +87,17 @@ struct Session: Decodable, Identifiable, Equatable {
         if case .terminal = target { return nil } // Already identified by the CLI label.
         return target?.badge
     }
+    var agentID: UUID? {
+        guard !isCodex, source == "antigravity" || source == nil,
+              let raw = conversationID else { return nil }
+        return UUID(uuidString:raw)
+    }
+    var terminalAgentID: UUID? {
+        if let agentTarget { return agentTarget.terminal ? agentTarget.id : nil }
+        return isCLI == true ? agentID : nil
+    }
     var commandLine: Bool {
+        if agentTarget != nil { return terminalAgentID != nil }
         if case .terminal = target { return true }
         return isCLI == true
     }
@@ -104,6 +115,7 @@ struct Session: Decodable, Identifiable, Equatable {
         return URL(string:"codex://threads/" + uuid)
     }
     var resumeCommand: String? {
+        if let terminalAgentID { return "agy --conversation " + terminalAgentID.uuidString.lowercased() }
         guard isCodex, conversationID != nil else { return nil }
         if case .terminal(let id) = target { return "codex resume " + id }
         return target?.id.map { "codex resume " + $0 }
@@ -289,6 +301,7 @@ final class Board: ObservableObject {
     #endif
     var layout: () -> Void = {}
     var focusPanel: () -> Void = {}
+    var releasePanelFocus: () -> Void = {}
     var dismiss: () -> Void = {}
     @Published var relay: RelayPresence?
     var showRelay: () -> Void = {}
@@ -499,8 +512,11 @@ final class Board: ObservableObject {
         message = nil
         dismiss()
     }
+    private var navigating = false
     func jump(_ s: Session) async {
-        guard !saving else { return }
+        guard !saving, !navigating else { return }
+        navigating = true
+        defer { navigating = false }
         var parent = false
         if s.isCodex {
             let target = CodexThreads().resolve(s)
@@ -519,10 +535,21 @@ final class Board: ObservableObject {
                 return
             }
             foldAfterLaunch()
-        } else if s.source == "antigravity" || s.source == nil,
-                  let raw = s.conversationID, let id = UUID(uuidString:raw) {
-            saving = true
-            defer { saving = false }
+        } else if let id = s.agentID {
+            // Recheck before activating the desktop or requesting accessibility.
+            let target = await Task.detached {
+                Antigravity.Index().destination(id,isCLI:s.isCLI == true)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let prior = s.agentTarget, prior != target {
+                hint("会话状态已变化，请刷新后重试")
+                return
+            }
+            guard !target.terminal else {
+                hint(Antigravity.Failure.terminal.rawValue)
+                return
+            }
+            releasePanelFocus()
             let pid: pid_t
             do { pid = try await launchAgent() }
             catch {
@@ -531,7 +558,8 @@ final class Board: ObservableObject {
             }
             foldAfterLaunch()
             do {
-                guard let selected = try await selectAgent(id, pid) else { return }
+                guard let selected = try await selectAgent(target.id, pid) else { return }
+                guard selected == target.id else { throw Antigravity.Failure.unconfirmed }
                 parent = selected != id
             } catch let reason as Antigravity.Failure {
                 announce(reason.rawValue)

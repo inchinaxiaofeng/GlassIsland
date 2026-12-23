@@ -70,8 +70,13 @@ actor InputMonitor {
         let state = CodexThreads()
         let history = CodexThreads(history:true)
         var rows = input
-        for i in rows.indices where rows[i].isCodex {
-            rows[i].target = state.resolve(rows[i])
+        lazy var agents = Antigravity.Index()
+        for i in rows.indices {
+            if rows[i].isCodex {
+                rows[i].target = state.resolve(rows[i])
+            } else if let id = rows[i].agentID {
+                rows[i].agentTarget = agents.destination(id,isCLI:rows[i].isCLI == true)
+            }
         }
         // The HUD returns only ten cards. Include waiting desktop conversations
         // even if no hook was installed, or newer events pushed them off the list.

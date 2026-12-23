@@ -526,9 +526,9 @@ extension PanelApp {
             let agentID = UUID(uuidString:agy.conversationID!)!
             let root = UUID(uuidString:"00000000-0000-0000-0000-000000000004")!
             let db = URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!).appendingPathComponent("test.db")
-            verify(Antigravity.destination(agentID,database:db).id == root,"resolve nested agent parents")
+            verify(Antigravity.Index(database:db).destination(agentID).id == root,"resolve nested agent parents")
             let cliDB = db.deletingLastPathComponent().appendingPathComponent("cli.db")
-            verify(Antigravity.destination(root,database:cliDB).terminal,"identify terminal-only source when available")
+            verify(Antigravity.Index(database:cliDB).destination(root).terminal,"identify terminal-only source when available")
             var search = Antigravity.SidebarSearch()
             let middle = UUID()
             verify(search.next(first:agentID,last:middle) == middle,"scroll to last loaded conversation")
@@ -536,6 +536,16 @@ extension PanelApp {
             verify(search.next(first:middle,last:root) == middle,"reverse when bottom repeats")
             verify(search.next(first:agentID,last:middle) == agentID,"search above starting viewport")
             verify(search.next(first:agentID,last:middle) == nil,"stop at repeated top")
+            var bounded = Antigravity.SidebarSearch()
+            verify(bounded.next(first:root,last:root) == nil,"never scroll a single sidebar entry")
+            let edges = (0..<12).compactMap { _ in bounded.next(first:UUID(),last:UUID()) }
+            verify(edges.count == 8,"scroll limits hold even if every edge changes")
+            let scan = Antigravity.Scan(nodes:2)
+            try! scan.visit()
+            try! scan.visit()
+            verify((try? scan.visit()) == nil,"shared tree budget stops recursive traversal")
+            let expired = Antigravity.Scan(duration:.zero)
+            verify((try? expired.check()) == nil,"expired scan cannot perform another action")
             try! search.checkPage(agentID)
             verify((try? search.checkPage(root)) == nil,"stop navigating if user switches conversations")
             let page = URL(string:"http://127.0.0.1:54500/c/\(root)?example=true")!
@@ -571,6 +581,8 @@ extension PanelApp {
             verify((try? active.step(frontmost:false,focused:1,page:page,alreadyOpen:nil)) == nil,
                    "switching away cancels pending acknowledgement")
             var empty = Antigravity.SidebarSearch()
+            try! empty.retryEmptyPane()
+            verify((try? empty.retryEmptyPane()) == nil,"an empty sidebar receives only one loading retry")
             try! empty.checkPage(nil)
             verify((try? empty.checkPage(agentID)) == nil,"manual selection from a blank page aborts the search")
             verify(Session(id:"codex:../other?x",status:"IDLE",source:"codex").link == nil,"reject malformed ID")
@@ -628,20 +640,59 @@ extension PanelApp {
             await capture("jump")
             opened = nil
             var agentOpened: UUID?
-            board.launchAgent = { 123 }
+            var releasedBeforeLaunch = false
+            board.launchAgent = { [unowned panel = self.panel] in
+                releasedBeforeLaunch = !panel.isKeyWindow
+                return 123
+            }
             board.selectAgent = { [unowned board = self.board] id, pid in
                 if board.mode == .compact && pid == 123 { agentOpened = id }
-                return root
+                return id
             }
             let secondRow = NSPoint(x:115, y:panel.frame.height-138)
             mouse(.leftMouseDown,at:secondRow)
             mouse(.leftMouseUp,at:secondRow)
             await pause()
+            verify(releasedBeforeLaunch && !panel.isKeyWindow, "release keyboard before AGY activation and stay released")
             verify(agentOpened == agentID && opened == nil && board.mode == .compact,"click agent card without opening Gemini chat URL")
             board.advanceNotice()
             board.select(.sessions)
             var unread = agy
             unread.unread = true
+            board.state.sessions[1] = unread
+            func focusReceipts() async -> [String] {
+                let data = try! await board.service.request("test/focus")
+                return try! JSONDecoder().decode([String].self,from:data)
+            }
+            let beforeAGY = await focusReceipts()
+            func agent(_ n:Int, cli:Bool? = nil) -> Session {
+                Session(id:"00000000-0000-0000-0000-" + String(format:"%012x",n),
+                        status:"DONE", source:"antigravity",isCLI:cli,unread:true)
+            }
+            let cases = await InputMonitor().enrich([agent(2,cli:true),agent(5),agent(6),agent(9,cli:true),agent(7,cli:true)])
+            var calls = [String]()
+            board.launchAgent = { calls.append("launch"); return 123 }
+            board.selectAgent = { id,_ in calls.append("select"); return id }
+            for card in cases.prefix(4) {
+                board.state.sessions[1] = card
+                await board.jump(card)
+                verify(calls.isEmpty && board.mode == .expanded && !board.saving &&
+                       board.message == Antigravity.Failure.terminal.rawValue &&
+                       board.state.sessions[1].unread == true, "CLI stays unread without launch or AX: " + card.id.suffix(2))
+            }
+            verify(cases[0].resumeCommand == "agy --conversation " + agy.id &&
+                   cases[2].resumeCommand == "agy --conversation " + cases[1].id,
+                   "only validated terminal UUIDs yield AGY resume commands")
+            let malformed = Session(id:"bad; echo",status:"DONE",source:"antigravity",isCLI:true)
+            await board.jump(malformed)
+            verify(malformed.resumeCommand == nil && calls.isEmpty,"reject malformed AGY terminal IDs")
+            var stale = cases[1]
+            stale.agentTarget = Antigravity.Destination(id:stale.agentID!,terminal:false)
+            await board.jump(stale)
+            verify(calls.isEmpty && board.mode == .expanded, "click revalidates stale desktop metadata before launch")
+            let child = cases[4]
+            verify(!child.commandLine && child.resumeCommand == nil && child.agentTarget?.id == root,
+                   "a resolved desktop parent overrides the child CLI hint")
             board.state.sessions[1] = unread
             board.launchAgent = { throw Antigravity.Failure.unavailable }
             await board.jump(unread)
@@ -676,6 +727,37 @@ extension PanelApp {
                    board.notice == Antigravity.Failure.missing.rawValue && !board.saving,
                    "exhausted sidebar search preserves unread and explains how to retry")
             board.advanceNotice()
+            board.select(.sessions)
+            board.selectAgent = { _,_ in root }
+            await board.jump(unread)
+            verify(board.notice == Antigravity.Failure.unconfirmed.rawValue && board.state.sessions[1].unread == true,
+                   "wrong confirmed UUID cannot acknowledge the card")
+            board.advanceNotice()
+            verify(await focusReceipts() == beforeAGY,"all CLI and failed desktop attempts sent zero focus requests")
+            board.select(.sessions)
+            var refreshedDuringSelection = false
+            board.launchAgent = { calls.append("launch"); return 123 }
+            board.selectAgent = { [unowned board = self.board] id,_ in
+                calls.append(id.uuidString)
+                if calls.count == 2 {
+                    await board.jump(unread)
+                    board.online = nil
+                    await board.refresh()
+                    refreshedDuringSelection = board.online == true
+                }
+                return id
+            }
+            var readChild = child
+            readChild.unread = false
+            await board.jump(readChild)
+            verify(refreshedDuringSelection,"pending AGY selection allows the HUD to refresh")
+            verify(calls == ["launch",root.uuidString] && board.notice == "已定位到子任务所属的主会话",
+                   "nested child selects only its desktop root and suppresses duplicate launch")
+            board.advanceNotice()
+            board.select(.sessions)
+            await board.jump(unread)
+            verify(await focusReceipts() == beforeAGY + [agy.id] && board.mode == .compact,
+                   "confirmed AGY desktop alone sends one acknowledgement for the original card")
             verify(agy.resumeCommand == nil,"no Gemini CLI fallback for standalone sessions")
             verify(Antigravity.bundleID == "com.google.antigravity","standalone desktop bundle only")
             fold()

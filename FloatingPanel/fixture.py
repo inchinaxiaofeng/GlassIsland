@@ -30,6 +30,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path == "/api/test/focus":
+            return self.reply(receipts)
         if self.path != "/api/state":
             return self.send_error(404)
         self.reply(dict(sessions=sessions, todos=json.loads(tasks.read_text())))
@@ -38,6 +40,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         rows = json.loads(tasks.read_text())
         if self.path == "/api/session/focus":
+            receipts.append(body["id"])
             assert body["workspace"] == "", "direct jumps must not use title matching"
             next(s for s in sessions if s["id"] == body["id"])["unread"] = False
         elif self.path == "/api/todo/add":
@@ -62,6 +65,7 @@ class Handler(BaseHTTPRequestHandler):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    receipts = []
     os.environ["HOME"] = str(root)
     os.environ["CLAWD_DAILY_DIR"] = str(root / "daily")
     with sqlite3.connect(root / "test.db") as fixture:
@@ -76,6 +80,14 @@ with tempfile.TemporaryDirectory() as tmp:
     codex.mkdir()
     def uid(n):
         return str(uuid.UUID(int=n))
+    agy = root / ".gemini/antigravity"
+    agy.mkdir(parents=True)
+    with sqlite3.connect(agy / "conversation_summaries.db") as agent:
+        agent.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, source TEXT)")
+        agent.executemany("INSERT INTO conversation_summaries VALUES (?,?,?)", [
+            (uid(4), None, None), (uid(5), None, "CORTEX_TRAJECTORY_SOURCE_CLI"),
+            (uid(6), uid(5), None), (uid(7), uid(8), None), (uid(8), uid(4), None),
+            (uid(9), uid(10), None), (uid(10), uid(9), None)])
     with sqlite3.connect(codex / "state_5.sqlite") as index:
         index.executescript("""
             CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, rollout_path TEXT,

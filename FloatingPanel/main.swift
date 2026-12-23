@@ -186,6 +186,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.hidePanel = { [weak self] in self?.hide() }
         board.layout = { [weak self] in self?.layout() }
         board.focusPanel = { [weak self] in self?.panel.focusIsland() }
+        board.releasePanelFocus = { [weak self] in self?.releasePanelFocus() }
         board.dismiss = { [weak self] in self?.fold() }
         board.reposition = { [weak self] in self?.reset() }
         board.drag = { [weak self] pointer,offset,finished in
@@ -302,6 +303,9 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func fold() {
         board.setMode(.compact)
+        releasePanelFocus()
+    }
+    private func releasePanelFocus() {
         // Relinquish the nonactivating panel's keyboard grab through the
         // window server. Calling resignKey() alone only updates AppKit state.
         if panel.isVisible && panel.isKeyWindow {

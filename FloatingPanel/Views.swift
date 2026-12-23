@@ -402,7 +402,8 @@ private struct SessionTile: View {
     var body: some View {
         let text = session.cardText
         let description = [text.title,text.preview].compactMap { $0 }.joined(separator:"\n")
-        let action = session.target?.title ?? "在 Antigravity 中打开"
+        let terminal = session.terminalAgentID != nil
+        let action = session.target?.title ?? (terminal ? "请回到原终端查看" : "在 Antigravity 中打开")
         let project = session.project
         Button { Task { await board.jump(session) } } label: {
             HStack(alignment:.top,spacing:9) {
@@ -423,7 +424,7 @@ private struct SessionTile: View {
                             Text(badge).foregroundStyle(.secondary).fixedSize()
                         }
                         Text(session.label).foregroundStyle(tint).fontWeight(.medium).fixedSize()
-                        Image(systemName:session.isCodex && session.link == nil ? "info.circle" : "arrow.up.right")
+                        Image(systemName:terminal || (session.isCodex && session.link == nil) ? "info.circle" : "arrow.up.right")
                             .font(.system(size:10,weight:.medium)).foregroundStyle(.secondary)
                     }.font(.system(size:11))
                     HStack(spacing:6) {
@@ -443,8 +444,10 @@ private struct SessionTile: View {
         }.buttonStyle(.plain)
          .help("\(description)\n\(action) · 右键查看更多操作")
          .contextMenu {
-             Button(action) { Task { await board.jump(session) } }
-                 .disabled(session.isCodex && session.link == nil)
+             if !terminal {
+                 Button(action) { Task { await board.jump(session) } }
+                     .disabled(session.isCodex && session.link == nil)
+             }
              if let link = session.link {
                  Button("复制目标会话链接") {
                      NSPasteboard.general.clearContents()
@@ -463,13 +466,13 @@ private struct SessionTile: View {
                      NSPasteboard.general.setString(command,forType:.string)
                  }
              }
-             if !session.isCodex {
+             if !session.isCodex && !terminal {
                  Button("打开辅助功能设置") {
                      if let page = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                          NSWorkspace.shared.open(page)
                      }
                  }
-             } else if let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
+             } else if session.isCodex, let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
                  Button("切换到项目窗口") { Task { await board.focusProject(session) } }
              }
              Divider()
