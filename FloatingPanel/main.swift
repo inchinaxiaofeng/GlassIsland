@@ -141,9 +141,9 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Logger(subsystem:"local.clawdstudio.float",category:"Navigation")
             .notice("Host preflight: \(self.agentAccess.title, privacy: .public)")
         #endif
-        for (title, action) in [("显示 / 隐藏",#selector(toggle)),("展开面板",#selector(expand)),("收成灵动岛",#selector(fold)),
+        for (title, action) in [("显示 / 隐藏",#selector(toggle)),("展开 Clawd Studio Kit",#selector(expand)),("收成灵动岛",#selector(fold)),
                                 ("移回屏幕顶部",#selector(reset)),("添加任务…",#selector(add)),
-                                ("打开网页版",#selector(browser)),("退出 Glass Island",#selector(quit))] {
+                                ("打开 Clawd Studio Kit 网页版",#selector(browser)),("退出 Glass Island",#selector(quit))] {
             if action == #selector(add) || action == #selector(quit) { menu.addItem(.separator()) }
             menu.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
         }
@@ -157,8 +157,8 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
         panel.isOpaque = false
+        panel.hasShadow = false // WindowServer adds a dark outer stroke with the shadow.
         panel.backgroundColor = .clear
-        panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
         panel.shortcuts = shortcuts
@@ -224,11 +224,9 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let limit = min(630, b.height)
         if limit != board.maxHeight { board.maxHeight = limit }
         let size = board.size
-        // Keep the compact glass edge free of the window server's dark halo.
         let raised = board.mode == .expanded
-        if panel.hasShadow != raised { panel.hasShadow = raised }
         glass.cornerRadius = board.mode == .compact ? min(25,size.height / 2) : 26
-        // Clip the backdrop to the same contour the window shadow should follow.
+        // Clip the backdrop in both sizes.
         glass.layer?.cornerRadius = glass.cornerRadius
         let peerExpanded = (board.mail?.expanded == true && !bridge.closingMail)
             || (board.relay?.expanded == true && !bridge.closingRelay)
@@ -248,7 +246,6 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !showPanel && panel.isVisible { panel.orderOut(nil) }
         if panel.frame != frame {
             panel.setFrame(frame,display:true)
-            if raised { panel.invalidateShadow() }
         }
         if (board.mode == .compact) != (lastMode == .compact) && panel.isVisible &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -278,11 +275,14 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let screens = NSScreen.screens
         guard let first = screens.first else { return }
         let screen = screens.first { NSMouseInRect(pointer,$0.frame,false) } ?? panel.screen ?? first
-        let target = IslandPlacement.describe(screen)
         let size = panel.frame.size
         let proposed = NSRect(x:pointer.x-offset.x-size.width/2, y:pointer.y-offset.y-size.height,
                               width:size.width, height:size.height)
-        placement = .dragged(proposed,on:target,primary:screen == first,snap:finished)
+        place(proposed,on:screen,finished:finished)
+    }
+    func place(_ proposed:NSRect, on screen:NSScreen, finished:Bool) {
+        let target = IslandPlacement.describe(screen)
+        placement = .dragged(proposed,on:target,primary:screen == NSScreen.screens.first,snap:finished)
         #if !TEST
         if finished {
             UserDefaults.standard.set(try? JSONEncoder().encode(placement),forKey:IslandPlacement.key)

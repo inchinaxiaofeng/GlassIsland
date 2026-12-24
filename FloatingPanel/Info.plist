@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.4.21</string>
+	<string>2.4.22</string>
 	<key>CFBundleVersion</key>
-	<string>32</string>
+	<string>33</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>在启用指定 Codex 桌面时，将会话链接交给对应的客户端实例打开。</string>
 	<key>LSUIElement</key>

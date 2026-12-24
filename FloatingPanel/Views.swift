@@ -12,7 +12,7 @@ private func ink(_ priority: String) -> Color {
     priority == "P0" ? .red : (priority == "P1" ? .orange : .secondary)
 }
 
-private struct Mark: View {
+private struct ClawdMark: View {
     var body: some View {
         Canvas { context, size in
             context.scaleBy(x: size.width/24, y: size.height/18)
@@ -153,22 +153,19 @@ private struct MailSlot: View {
     @LocalState private var over = false
     var body: some View {
         if let mail = board.mail {
-            let compact = board.mode == .compact
             let unread = mail.online && mail.unread > 0
             let tint = unread ? SignalColor.mail : SignalColor.quiet
             Button { board.toggleMail() } label: {
                 HStack(spacing:5) {
                     Image(systemName:mail.online ? (mail.unread > 0 ? "envelope.fill" : "envelope") : "wifi.slash")
-                        .foregroundStyle(compact ? tint : (mail.online ? Color.blue : .secondary))
+                        .foregroundStyle(tint)
                     Text(mail.online ? countText(mail.unread) : "—").foregroundStyle(.primary)
                 }
                 .background {
-                    if compact {
-                        SignalCapsule(color:SignalColor.mail,lit:unread,pulse:board.pulse(for:.mail))
-                    }
+                    SignalCapsule(color:SignalColor.mail,lit:unread,pulse:board.pulse(for:.mail))
                 }
-                .frame(minWidth:52,minHeight:compact ? 26 : 30).padding(.horizontal,2)
-                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : (compact ? 0 : 0.06))),in:Capsule())
+                .frame(minWidth:52,minHeight:26).padding(.horizontal,2)
+                .background(Color.blue.opacity(mail.expanded ? 0.23 : (over ? 0.15 : 0)),in:Capsule())
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
             .font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit()
@@ -212,7 +209,7 @@ private struct Island: View {
                 if board.state.waiting > 0 {
                     Label(countText(board.state.waiting),systemImage:"questionmark.bubble.fill")
                         .labelStyle(IslandLabel(spacing:spacing,tint:SignalColor.unread))
-                } else { Mark() }
+                } else { ClawdMark() }
             }
             .background {
                 SignalCapsule(color:SignalColor.unread,lit:board.state.waiting > 0,pulse:board.pulse(for:.waiting))
@@ -257,7 +254,7 @@ private struct Island: View {
                 .frame(width:IslandMetrics.status + (board.focus == nil ? 0 : IslandMetrics.timer))
                 .frame(maxHeight:.infinity)
                 .overlay(Handle(board:board) { board.reveal() })
-                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Glass Island · 运行、未读、待办 · 单击展开")
+                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Clawd Studio Kit · 运行、未读、待办 · 单击展开")
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("等你处理 \(board.state.waiting)，运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
                 .accessibilityAction { board.reveal() }
@@ -351,10 +348,11 @@ private struct Heading: View {
     var body: some View {
         HStack(spacing:5) {
             HStack(spacing:6) {
-                Mark()
-                Text(board.hasDesk ? "GLASS" : "GLASS ISLAND").lineLimit(1).font(.system(size:11,weight:.heavy,design:.rounded)).tracking(0.8)
+                ClawdMark()
+                Text("Clawd Studio Kit").font(.system(size:11,weight:.bold,design:.rounded))
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength:0)
-            }.frame(height:34).overlay(Handle(board:board,click:board.dismiss)).help("单击收起 · 拖动移位")
+            }.frame(height:34).overlay(Handle(board:board,click:board.dismiss)).help("Clawd Studio Kit · 单击收起 · 拖动共享岛")
             HStack(spacing:1) {
                 segment(.sessions, board.state.running)
                 segment(.todos, board.state.remaining)
@@ -696,7 +694,6 @@ struct BoardView: View {
                 }.buttonStyle(.plain).help("添加任务  ⌘N").disabled(board.draft != nil || board.deleteTarget != nil || board.online == false || board.saving)
                 Spacer()
                 if board.saving { ProgressView().controlSize(.small) }
-                MailSlot(board:board)
                 Button { board.openReport() } label: {
                     HStack(spacing:4) {
                         if board.generating { ProgressView().controlSize(.small) }
@@ -705,7 +702,7 @@ struct BoardView: View {
                     }.font(.system(size:12,weight:.medium))
                         .frame(width:66,height:29)
                         .background(.primary.opacity(0.065),in:Capsule()).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(board.generating).help("打开今日日报，或选择生成")
+                }.buttonStyle(.plain).disabled(board.generating).help("打开日报中心，离线时查看本地日报")
                 Glyph(icon:board.enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                       tip:board.enlarged ? "还原面板大小" : "放大面板",color:.primary) { board.toggleSize() }
 

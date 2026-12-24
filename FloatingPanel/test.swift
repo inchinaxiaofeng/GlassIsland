@@ -205,9 +205,22 @@ extension PanelApp {
             await pause()
             verify(bridge.events.last?.1["target"] as? String == "relay" &&
                    bridge.events.last?.1["action"] as? String == "show","Relay slot requests its own window")
+            @MainActor func drop(_ source:String, _ dx:CGFloat, _ dy:CGFloat = 0) {
+                let frame = NSRect(x:centerX+dx-190,y:topY+dy-260,width:380,height:260)
+                bridge.move(Notification(name:SharedIsland.moveName,userInfo:["source":source,"frame":NSStringFromRect(frame)]))
+            }
             let oldFrame = panel.frame
+            drop("relay",60)
+            verify(panel.frame == oldFrame,"closed panels cannot move the island")
             bridge.receiveRelay(openRelay,at:2)
             verify(!panel.isVisible && panel.frame == oldFrame && board.mode == .compact,"Relay takes over host anchor")
+            drop("mail",60)
+            drop("relay",100000)
+            verify(panel.frame == oldFrame,"ignore wrong owner and offscreen drops")
+            drop("relay",73,-42)
+            verify(!panel.isVisible && panel.frame == oldFrame.offsetBy(dx:73,dy:-42) &&
+                   bridge.events.last?.1["panelDrag"] as? Bool == true,"Relay moves the hidden shared anchor")
+            drop("relay",0)
             layout(on:[laptop])
             verify(!panel.isVisible && panel.frame.midX == 735 && panel.frame.maxY == 916,"Relay keeps anchor on simulated laptop")
             layout(on:[wide,portrait])
@@ -264,8 +277,10 @@ extension PanelApp {
             board.focus = nil
             bridge.expire(at:14)
             verify(!panel.isVisible && board.mail != nil,"identical heartbeats keep ownership alive")
+            drop("mail",-66,-55)
             bridge.receive(mailClosed,at:15)
-            verify(panel.isVisible && panel.frame == shared,"mail collapse restores bar at anchor")
+            verify(panel.isVisible && panel.frame == shared.offsetBy(dx:-66,dy:-55),"mail collapse restores bar at its new anchor")
+            dragBar(to:NSPoint(x:centerX,y:menuY+19))
             bridge.receive(mailOpen,at:16)
             verify(!panel.isVisible,"yield again before switching from menu")
             expand()
@@ -283,7 +298,7 @@ extension PanelApp {
             mouse(.leftMouseUp,at:center)
             await pause()
             verify(board.mode == .expanded && panel.frame.width == 380 && panel.islandFocused,"click expands and focuses")
-            verify(panel.hasShadow,"expanded panel keeps its shadow")
+            verify(!panel.hasShadow,"expanded panel has no dark window rim")
             verify(glass.style == .regular,"expanded text uses regular glass")
             verify(glass.appearance == nil && glass.tintColor == nil,"expanded panel inherits system appearance")
             @MainActor func roundedPanel() -> Bool {
@@ -300,12 +315,22 @@ extension PanelApp {
             }
             await footer(26)
             verify(panel.frame.width == 540 && board.enlarged,"footer enlarges")
-            verify(roundedPanel() && panel.hasShadow,"enlargement keeps rounded shadow outline")
+            verify(roundedPanel() && !panel.hasShadow,"enlargement keeps clipped glass edge")
             await footer(26)
             verify(panel.frame.width == 380 && !board.enlarged,"footer restores")
             var openedFile: URL?
             board.openDocument = { openedFile = $0; return true }
+            let index = board.reportDirectory.deletingLastPathComponent().appendingPathComponent("index.json")
+            try! Data(#"{"reports":[]}"#.utf8).write(to:index)
             await footer(80)
+            verify(openedFile == Service.base.appendingPathComponent("reports",isDirectory:true)
+                   && board.mode == .compact,"empty report index opens local web page")
+            board.select(.sessions)
+            openedFile = nil
+            try! Data(#"{"reports":false}"#.utf8).write(to:index)
+            await pause()
+            await footer(80)
+            try! FileManager.default.removeItem(at:index)
             verify(board.reportPrompt && openedFile == nil,"missing report asks before generation")
             await capture("report")
             let file = board.todayReport
@@ -322,13 +347,30 @@ extension PanelApp {
             verify(openedFile == file && board.mode == .compact,"footer opens existing report")
             board.select(.sessions)
             await pause()
-            await footer(149)
-            verify(board.mode == .compact && bridge.events.last?.1["action"] as? String == "show","footer switches to Mail")
-            bridge.receive(["expanded":true,"unread":3,"online":true],at:3)
-            bridge.receive(["expanded":false,"unread":3,"online":true],at:4)
+            @MainActor func mailShortcut() {
+                panel.focusIsland()
+                let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:panel.windowNumber,
+                    context:nil,characters:"3",charactersIgnoringModifiers:"3",isARepeat:false,keyCode:20)!
+                verify(panel.performKeyEquivalent(with:event),"focused Command-3 opens Mail")
+            }
+            for count in [3,0] {
+                bridge.receive(["expanded":false,"unread":count,"online":true],at:3)
+                for width in [380,540] {
+                    if Int(panel.frame.width) != width { await footer(26) }
+                    await footer(149)
+                    verify(board.mode == .expanded && Int(panel.frame.width) == width,
+                           "no Mail shortcut in Clawd Studio Kit footer at width " + String(width))
+                }
+            }
+            await footer(26)
+            mailShortcut()
+            verify(board.mode == .compact && bridge.events.last?.1["action"] as? String == "show","Command-3 switches to Mail")
+            bridge.receive(["expanded":true,"unread":0,"online":true],at:3)
+            bridge.receive(["expanded":false,"unread":0,"online":true],at:4)
             board.select(.sessions)
             await pause()
-            await footer(149)
+            mailShortcut()
             try? await Task.sleep(for:.milliseconds(2650))
             verify(board.mode == .expanded && board.message?.contains("邮箱未响应") == true,"no acknowledgement restores panel")
             board.message = nil
@@ -389,7 +431,7 @@ extension PanelApp {
             verify(!panel.hasShadow && glass.layer?.masksToBounds == true && glass.layer?.cornerRadius == 19,"fold restores clean edge")
             board.select(.todos)
             verify(board.mode == .expanded && board.size.height <= 630,"explicit tab selection")
-            verify(roundedPanel() && panel.hasShadow,"reopening to-dos restores expanded corners")
+            verify(roundedPanel() && !panel.hasShadow,"reopening to-dos restores expanded corners")
             board.hasDesk = true
             board.desk.date = DeskSummary.day(Date())
             let pendingCount = board.state.remaining

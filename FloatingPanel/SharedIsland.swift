@@ -64,6 +64,7 @@ final class SharedIsland: NSObject {
     private var relayPending: Task<Void,Never>?
     var closingRelay: Bool { now < relaySuppress }
     static let mailName = Notification.Name("local.clawdstudio.island.mail.v1")
+    static let moveName = Notification.Name("local.clawdstudio.island.move.v1")
     static let navigationName = Notification.Name("local.clawdstudio.island.navigate.v1")
     static let commandName = Notification.Name("local.clawdstudio.island.command.v1")
     private let center = DistributedNotificationCenter.default()
@@ -88,6 +89,7 @@ final class SharedIsland: NSObject {
         guard !started else { return }
         started = true
         #if !TEST
+        center.addObserver(self,selector:#selector(move(_:)),name:Self.moveName,object:nil,suspensionBehavior:.deliverImmediately)
         center.addObserver(self,selector:#selector(navigate(_:)),name:Self.navigationName,object:nil,suspensionBehavior:.deliverImmediately)
         center.addObserver(self,selector:#selector(arrived(_:)),name:Self.mailName,object:nil,suspensionBehavior:.deliverImmediately)
         center.addObserver(self,selector:#selector(relayArrived(_:)),name:Self.relayName,object:nil,suspensionBehavior:.deliverImmediately)
@@ -124,7 +126,7 @@ final class SharedIsland: NSObject {
         previousVisible = visible
         previousExpanded = expanded
         send(Self.hostName,["visible":visible,"expanded":expanded,"frame":NSStringFromRect(frame),
-                            "mailReplacesIsland":true,"relaySlot":true,"focusNavigation":true,"exiting":exiting])
+                            "panelDrag":true,"mailReplacesIsland":true,"relaySlot":true,"focusNavigation":true,"exiting":exiting])
     }
     private func pulse() {
         expire(at:now)
@@ -148,6 +150,23 @@ final class SharedIsland: NSObject {
             app.layout()
         }
     }
+    // Accept only a drop from the panel currently occupying our slot.
+    @objc func move(_ note: Notification) {
+        guard let app, app.board.mode == .compact, !app.manuallyHidden,
+              let info = note.userInfo, let source = info["source"] as? String,
+              (source == "mail" && app.shortcuts.surface == .mail && !closingMail) ||
+              (source == "relay" && app.shortcuts.surface == .relay && !closingRelay),
+              let text = info["frame"] as? String, text.utf8.count < 180,
+              text.hasPrefix("{{"), text.hasSuffix("}}") else { return }
+        let frame = NSRectFromString(text)
+        guard [frame.origin.x,frame.origin.y,frame.width,frame.height].allSatisfy({ $0.isFinite }),
+              (120...800).contains(frame.size.width), (52...900).contains(frame.size.height),
+              let screen = NSScreen.screens.first(where:{
+                  $0.visibleFrame.contains(NSPoint(x:frame.midX,y:frame.maxY-1))
+              }) else { return }
+        app.place(frame,on:screen,finished:true)
+    }
+
     @objc private func navigate(_ note: Notification) {
         if let info = note.userInfo { app?.shortcuts.navigate(info) }
     }

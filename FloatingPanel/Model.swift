@@ -200,9 +200,9 @@ struct Service {
     #endif
     private let client = URLSession(configuration: .ephemeral, delegate: LocalOnly(), delegateQueue: nil)
 
-    func request(_ path: String, _ payload: [String:Any]? = nil) async throws -> Data {
+    func request(_ path: String, _ payload: [String:Any]? = nil, timeout: TimeInterval = 5) async throws -> Data {
         var req = URLRequest(url: Self.base.appendingPathComponent("api/" + path),
-                             cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                             cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         if let payload {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -211,6 +211,12 @@ struct Service {
         let (data, response) = try await client.data(for: req)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
+    }
+    func reportPage() async -> URL? {
+        guard let data = try? await request("reports", timeout: 0.7),
+              let index = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              index["reports"] is [Any] else { return nil }
+        return Self.base.appendingPathComponent("reports", isDirectory:true)
     }
     func snapshot() async throws -> Snapshot {
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: await request("state"))
@@ -388,7 +394,11 @@ final class Board: ObservableObject {
         setMode(.expanded)
     }
     func setMode(_ value: Mode) {
-        if value == .compact { reportPrompt = false }
+        if value == .compact {
+            reportPrompt = false
+            reportLookup?.cancel()
+            reportLookup = nil
+        }
         if mode == .compact && value != .compact { openingClawd() }
         mode = value
         layout()
@@ -662,8 +672,19 @@ final class Board: ObservableObject {
     func feedback(_ text:String) {
         if mode == .compact { announce(text) } else { hint(text) }
     }
+    private var reportLookup: Task<Void,Never>?
     func openReport() {
-        guard !generating else { return }
+        guard !generating, reportLookup == nil else { return }
+        reportLookup = Task {
+            let page = await service.reportPage()
+            guard !Task.isCancelled else { return }
+            reportLookup = nil
+            guard mode == .expanded else { return }
+            if let page, openDocument(page) { dismiss(); return }
+            openLocalReport()
+        }
+    }
+    private func openLocalReport() {
         let file = todayReport
         if FileManager.default.fileExists(atPath:file.path) {
             reportPrompt = false

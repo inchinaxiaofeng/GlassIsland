@@ -30,6 +30,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path == "/api/reports" and (root / "index.json").exists():
+            return self.reply(json.loads((root / "index.json").read_text()))
         if self.path == "/api/test/focus":
             return self.reply(receipts)
         if self.path != "/api/state":
