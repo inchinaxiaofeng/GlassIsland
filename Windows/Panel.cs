@@ -265,6 +265,11 @@ namespace ClawdIsland
                 alert.ToolTip=message;
                 panel.Children.Add(alert);
             }
+            if (originalItem!=null)
+            {
+                panel.Children.Add(OriginalPanel(maxHeight));
+                return panel;
+            }
             var rows=new StackPanel();
             if (!online || (showTodos ? state.Todos.Count==0 && state.Inbox.Count==0 : state.Sessions.Count==0))
                 rows.Children.Add(Empty());

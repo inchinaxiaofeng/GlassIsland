@@ -138,7 +138,12 @@ namespace ClawdIsland
             var title=Text(item.Title,14,p.Ink,true);
             title.TextWrapping=TextWrapping.Wrap;
             title.MaxHeight=42;
-            block.Children.Add(title);
+            bool linked=!String.IsNullOrWhiteSpace(item.Url);
+            var jump=Row(Text(linked?"飞书原文":"查看原文",12,p.Blue,true),Space(3),
+                Art.Icon(linked?"go":"eye",p.Blue,13,2.3));
+            jump.Margin=new Thickness(6,0,0,0);
+            jump.VerticalAlignment=VerticalAlignment.Top;
+            block.Children.Add(Columns(null,title,jump));
             var detail=new List<string> {item.Title};
             if (update)
             {
@@ -156,8 +161,7 @@ namespace ClawdIsland
                 sub.Margin=new Thickness(0,3,0,0);
                 block.Children.Add(sub);
             }
-            block.ToolTip=new ToolTip {Content=new TextBlock {Text=String.Join("\n",detail),MaxWidth=380,
-                TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface}};
+            detail.Add(linked?"单击定位飞书消息，右键可预览或复制链接":"单击查看原消息");
             var priority=Text(item.Level,11.5,item.Level=="P0"?p.Red:item.Level=="P1"?p.Amber:p.Muted,true);
             priority.Margin=new Thickness(0,0,8,0);
             var due=Text(item.Due,12,p.Secondary);
@@ -171,10 +175,34 @@ namespace ClawdIsland
             confirm.Margin=new Thickness(10,5,11,5);
             var accept=ButtonFor(confirm,label,()=>Act(()=>hud.ReviewAsync(item,true)),
                 Art.Brush("2866C6"),14,Art.Brush("1E54AB"));
-            var actions=Columns(priority,due,Row(ignore,Space(5),accept));
+            // Keep all three controls separate from the link button. A routed
+            // click on one of them must never launch the desktop client.
+            var preview=Tool("eye","在灵动岛预览原消息",()=>ShowOriginal(item),p.Blue,16);
+            var controls=Row(preview,Space(2),ignore,Space(5),accept);
+            controls.Measure(new Size(Double.PositiveInfinity,Double.PositiveInfinity));
+            var actions=Columns(priority,due,new Border { Width=controls.DesiredSize.Width+4,Height=controls.DesiredSize.Height });
             actions.Margin=new Thickness(0,7,0,0);
             block.Children.Add(actions);
-            var card=Box(block,p.BlueTint,14);
+            var target=ButtonFor(block,"查看飞书原文 · "+item.Title,()=>JumpToOriginal(item,false),
+                Brushes.Transparent,14,p.BlueTint);
+            target.ToolTip=new ToolTip {Content=new TextBlock {Text=String.Join("\n",detail),MaxWidth=380,
+                TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface}};
+            var layer=new Grid();
+            layer.Children.Add(target);
+            controls.HorizontalAlignment=HorizontalAlignment.Right;
+            controls.VerticalAlignment=VerticalAlignment.Bottom;
+            controls.Margin=new Thickness(0,0,10,9);
+            layer.Children.Add(controls);
+            var card=Box(layer,p.BlueTint,14);
+            var menu=new List<Tuple<string,Action>> {
+                Choice("在灵动岛预览原消息",()=>ShowOriginal(item))
+            };
+            if (linked)
+            {
+                menu.Add(Choice("在浏览器中打开",()=>JumpToOriginal(item,true)));
+                menu.Add(Choice("复制飞书原文链接",()=>CopyOriginalLink(item)));
+            }
+            Popup(card,menu.ToArray());
             card.BorderBrush=p.Color("363D75D6","5077B1FF");
             card.BorderThickness=new Thickness(1);
             card.Margin=new Thickness(0,0,0,7);

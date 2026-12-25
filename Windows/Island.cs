@@ -99,8 +99,8 @@ namespace ClawdIsland
                 .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt}))
               && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState})
                 .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}))
-              && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous})
-                .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous}));
+              && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url})
+                .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url}));
         }
 
         static bool NewSignal(Snapshot a, Snapshot b)
@@ -152,11 +152,12 @@ namespace ClawdIsland
                 state=next;
             }
             online=next!=null;
+            if (originalItem!=null && (!online || !IsCurrent(originalItem))) ClearOriginal();
             loadedOnce=true;
             if (!online && !requestedStart) StartHud();
             requestedStart=true;
             if (!changed) return;
-            if (dragging || (!afterAction && editing && expanded && showTodos && online))
+            if (dragging || (!afterAction && editing && expanded && showTodos && online && originalItem==null))
             {
                 pendingLayout=true;
                 return;
@@ -199,6 +200,7 @@ namespace ClawdIsland
 
         internal void Expand(bool todos)
         {
+            ClearOriginal();
             bool opening=!expanded;
             if (opening) { inboxOpen=true; inboxLimit=InboxPage; }
             if (opening || todos!=showTodos) scroll=null;
@@ -211,6 +213,7 @@ namespace ClawdIsland
         void Collapse()
         {
             if (!expanded) return;
+            ClearOriginal();
             expanded=false;
             editing=false;
             message="";
@@ -224,13 +227,14 @@ namespace ClawdIsland
             if (!expanded) return;
             if (e.Key==Key.Escape)
             {
-                if (editing) { editing=false; Render(false); }
+                if (originalItem!=null) BackToInbox();
+                else if (editing) { editing=false; Render(false); }
                 else Collapse();
                 e.Handled=true;
             }
             else if (!editing && !e.IsRepeat)
             {
-                if (e.Key==Key.Tab) { Expand(!showTodos); e.Handled=true; }
+                if (e.Key==Key.Tab && originalItem==null) { Expand(!showTodos); e.Handled=true; }
                 if (Keyboard.Modifiers==ModifierKeys.Control && (e.Key==Key.D1 || e.Key==Key.D2))
                 { Expand(e.Key==Key.D2); e.Handled=true; }
             }

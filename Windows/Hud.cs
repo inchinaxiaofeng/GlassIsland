@@ -78,6 +78,14 @@ namespace ClawdIsland
 
     public sealed class InboxItem
     {
+        // Match the two canonical Feishu URLs emitted by inbox/desk.py. Check
+        // the raw string, before any URI or shell normalization can occur.
+        static readonly Regex SourceUrl = new Regex(
+            @"\Ahttps://applink\.feishu\.cn/client/(?:chat/open\?openChatId=oc_[a-zA-Z0-9_-]+&position=[0-9]+|" +
+            @"thread/open\?open_chat_id=(oc_[a-zA-Z0-9_-]+)&open_thread_id=(omt_[a-zA-Z0-9_-]+)" +
+            @"&openchatid=\1&openthreadid=\2&thread_position=[0-9]+)\z", RegexOptions.CultureInvariant);
+        string url = "";
+
         public string Source { get; set; }
         public string Version { get; set; }
         public string Title { get; set; }
@@ -86,6 +94,42 @@ namespace ClawdIsland
         public string Note { get; set; }
         public string Due { get; set; }
         public string Previous { get; set; }
+        public string Url
+        {
+            get { return url; }
+            set { url = value != null && value.Length <= 2048 && SourceUrl.IsMatch(value) ? value : ""; }
+        }
+
+        internal string OriginalTarget(bool web)
+        {
+            string link = Url;
+            return web || link.Length == 0 ? link : "feishu:" + link.Substring("https:".Length);
+        }
+
+        internal bool OpenOriginal(bool web)
+        {
+            string target = OriginalTarget(web);
+            if (target.Length == 0) return false;
+            try
+            {
+                if (!web)
+                    using (var key = Registry.ClassesRoot.OpenSubKey("feishu"))
+                        if (key == null || key.GetValue("URL Protocol") == null) return false;
+                using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = "open" })) { }
+                return true;
+            }
+            catch (Win32Exception) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
+            catch (IOException) { return false; }
+            catch (InvalidOperationException) { return false; }
+        }
+    }
+
+    public sealed class InboxOriginal
+    {
+        public string Text { get; set; }
+        public string Origin { get; set; }
     }
 
     internal sealed class InboxConflictException : InvalidOperationException { }
@@ -93,23 +137,41 @@ namespace ClawdIsland
     public sealed class Hud : IDisposable
     {
         readonly HttpClient client;
+        readonly HttpClient originals;
         readonly Func<string, bool> open;
+        readonly Func<string> readKey;
 
         public Hud() : this(new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false
-        }, OpenCodex) { }
+        }, OpenCodex, ReadInboxKey) { }
 
-        internal Hud(HttpMessageHandler handler, Func<string, bool> openThread)
+        internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null)
         {
             open = openThread;
+            readKey = inboxKey;
             client = new HttpClient(handler) {
                 BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
                 Timeout = TimeSpan.FromSeconds(4),
                 MaxResponseContentBufferSize = 2 * 1024 * 1024
             };
+            // Original text can require a Feishu fetch. Keep the loopback
+            // transport, but do not extend the four-second polling timeout.
+            originals = new HttpClient(handler, false) {
+                BaseAddress = client.BaseAddress,
+                Timeout = TimeSpan.FromSeconds(18),
+                MaxResponseContentBufferSize = 64 * 1024
+            };
         }
 
-        public void Dispose() { client.Dispose(); }
+        public void Dispose() { originals.Dispose(); client.Dispose(); }
+
+        static string ReadInboxKey()
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                                       ".config", "clawd-studio", "inbox-read.key");
+            if (new FileInfo(path).Length != 64) return "";
+            return Encoding.ASCII.GetString(File.ReadAllBytes(path));
+        }
 
         // Keep the wire format separate from the view model. An explicitly
         // empty requestPreview suppresses task, which may contain file paths.
@@ -197,6 +259,7 @@ namespace ClawdIsland
             public string note { get; set; }
             public string due { get; set; }
             public string previous { get; set; }
+            public object url { get; set; }
         }
 
         public async Task<Snapshot> ReadAsync()
@@ -226,33 +289,66 @@ namespace ClawdIsland
                         snapshot.Inbox.Add(new InboxItem {
                             Source = row.source, Version = row.version, Title = row.title,
                             Level = row.level ?? "P1", Project = row.project ?? "", Note = row.note ?? "",
-                            Due = row.due ?? "", Previous = row.previous ?? ""
+                            Due = row.due ?? "", Previous = row.previous ?? "", Url = row.url as string
                         });
             return snapshot;
         }
 
-        sealed class Reply { public bool ok { get; set; } }
+        sealed class Reply
+        {
+            public bool ok { get; set; }
+            public object text { get; set; }
+            public object origin { get; set; }
+        }
 
-        async Task PostAsync(string path, object body)
+        async Task<Reply> PostAsync(string path, object body)
         {
             var json = new JavaScriptSerializer();
-            using (var content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json"))
-            using (var response = await client.PostAsync(path, content).ConfigureAwait(false))
+            using (var request = new HttpRequestMessage(HttpMethod.Post, path))
             {
-                if (response.StatusCode == System.Net.HttpStatusCode.Conflict &&
-                    path.StartsWith("inbox/", StringComparison.Ordinal)) throw new InboxConflictException();
-                response.EnsureSuccessStatusCode();
-                var reply = json.Deserialize<Reply>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
-                if (reply == null || !reply.ok) throw new InvalidDataException("面板未确认本次操作");
+                request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
+                var sender = client;
+                if (path == "inbox/original")
+                {
+                    // Read on demand so a rotated key takes effect immediately.
+                    // Never put the key in a URL, default headers or errors.
+                    string key = readKey == null ? "" : readKey();
+                    if (key == null || !Regex.IsMatch(key, @"\A[0-9a-f]{64}\z"))
+                        throw new InvalidDataException("原文读取密钥无效");
+                    request.Headers.Add("X-Clawd-Inbox-Key", key);
+                    sender = originals;
+                }
+                using (var response = await sender.SendAsync(request).ConfigureAwait(false))
+                {
+                    if (response.StatusCode == System.Net.HttpStatusCode.Conflict &&
+                        path.StartsWith("inbox/", StringComparison.Ordinal)) throw new InboxConflictException();
+                    response.EnsureSuccessStatusCode();
+                    var reply = json.Deserialize<Reply>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                    if (reply == null || !reply.ok) throw new InvalidDataException("面板未确认本次操作");
+                    return reply;
+                }
             }
+        }
+
+        static object InboxReference(InboxItem item)
+        {
+            if (item == null || String.IsNullOrWhiteSpace(item.Source) || String.IsNullOrWhiteSpace(item.Version))
+                throw new ArgumentException("待确认事项标识不完整");
+            return new { source = item.Source, version = item.Version };
         }
 
         public Task ReviewAsync(InboxItem item, bool accept)
         {
-            if (item == null || String.IsNullOrWhiteSpace(item.Source) || String.IsNullOrWhiteSpace(item.Version))
-                throw new ArgumentException("待确认事项标识不完整");
-            return PostAsync(accept ? "inbox/accept" : "inbox/ignore",
-                             new { source = item.Source, version = item.Version });
+            return PostAsync(accept ? "inbox/accept" : "inbox/ignore", InboxReference(item));
+        }
+
+        public async Task<InboxOriginal> OriginalAsync(InboxItem item)
+        {
+            var reply = await PostAsync("inbox/original", InboxReference(item)).ConfigureAwait(false);
+            string text = reply.text as string;
+            if (String.IsNullOrWhiteSpace(text) || !(reply.origin is string))
+                throw new InvalidDataException("原文数据不完整");
+            return new InboxOriginal { Text = text, Origin = (string)reply.origin };
         }
 
         public Task AddAsync(string title, string priority, bool daily)

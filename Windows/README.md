@@ -1,4 +1,4 @@
-# Clawd Island 1.1 for Windows
+# Clawd Island 1.2 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -49,6 +49,14 @@
 <img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
 
 开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
+
+### 查看飞书原文
+
+<img src="Previews/dark-original.png" width="390" alt="飞书原文预览，含模拟消息、来源和时间">
+
+- 单击蓝色卡片正文或「飞书原文 ↗」，灵动岛会把带消息位置的链接交给 Windows 版飞书。若系统无法启动飞书，会自动在岛内尝试预览。
+- 单击眼睛图标，或右键选择「在灵动岛预览原消息」，可查看来源、发送人、时间和原消息文字。按 Esc 或点「待确认」返回。若飞书只打开了会话，仍可用眼睛查看原文。右键还可在浏览器中打开或复制链接。
+- 预览需要新版 Windows Kit 与当前账号的消息读取权限。仅在请求时读取对应的一条消息，最多显示 3400 个字符，不加载附件或保存预览正文。查看原文不会确认或忽略待办。
 
 ## 更新与卸载
 
