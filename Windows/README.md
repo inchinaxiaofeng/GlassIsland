@@ -1,4 +1,4 @@
-# Clawd Island 1.5 for Windows
+# Clawd Island 1.6.1 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -42,6 +42,17 @@
 灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。由 Kit 按项目名匹配的窗口依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
+
+## 按 Agent 区分会话
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Previews/dark-agents.png">
+  <img src="Previews/light-agents.png" width="410" alt="同一个 Atlas 项目中依次显示橙色的 Claude Code、青绿色的 Codex 和蓝色的 Antigravity">
+</picture>
+
+展开会话后，左侧图标、客户端名称和卡片底色按 Agent 区分。Claude Code 显示 Claude 的橙色放射星，Codex 显示深青底的白色 OpenAI Blossom，Antigravity 显示 Google 的全彩拱形标志。三款[官方图标](Assets/README.md)随程序安装，无需在线加载。点击图标和点击卡片会打开同一个会话。
+
+同一 Agent 的多个会话使用同一套配色，通过工作标题区分。右侧单独显示运行、待批准、已完成等状态，状态变化时左侧图标保持不变。橙色圆点表示未读，橙色边框提示需要批准或回复。收起时仍按状态汇总数量。
 
 ## 自动总结会话标题
 

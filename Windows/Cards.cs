@@ -44,22 +44,21 @@ namespace ClawdIsland
             var p=palette;
             bool active=Active(s), done=s.Status=="DONE", waiting=Waiting(s), error=s.Status=="ERROR";
             Brush accent=waiting ? p.Amber : active ? p.Orange : done ? p.Green : error ? p.Red : p.Secondary;
-            var glyph=active ? Art.Wave(accent,false) : Art.Icon(waiting||error ? "alert" : done?"chat":"pause",accent,16,2.3);
-            var mark=Box(glyph,done?p.GreenTint:active||waiting||error?p.OrangeTint:p.GreyTint,14);
-            mark.Height=mark.Width=26;
-            mark.Margin=new Thickness(0,1,9,0);
-            mark.VerticalAlignment=VerticalAlignment.Top;
-
-            var name=s.Source=="codex" ? "Codex" : s.Source=="claude" ? "Claude Code" : "Antigravity";
-            if (s.IsCli) name+=" · CLI";
+            var agent=AgentStyle.For(s.Source);
+            var name=agent.Name+(s.IsCli ? " · CLI" : "");
             string project=Session.ProjectLabel(s.Workspace);
-            var projectText=Text(project,12.5,p.Project(project));
+            var projectText=Text(project,12.5,p.Secondary);
             projectText.Margin=new Thickness(8,0,4,0);
             var label=Text(Status(s),12,accent,true);
             var status=Row();
             if (s.Unread) status.Children.Add(new Border {
                 Width=6,Height=6,Background=p.Emphasis,CornerRadius=new CornerRadius(3),Margin=new Thickness(0,0,5,0)
             });
+            if (!active && !done)
+            {
+                status.Children.Add(Art.Icon(waiting||error ? "alert" : "pause",accent,14,2.3));
+                status.Children.Add(Space(3));
+            }
             status.Children.Add(label);
             status.Children.Add(Space(4));
             bool claude=s.Source=="claude" && s.ResumeCommand.Length>0;
@@ -77,7 +76,7 @@ namespace ClawdIsland
             var stamp=Text(active ? Elapsed(s.StartedAt) : Timestamp(s.UpdatedAt),11.5,p.Muted);
             if (active) runningClocks[stamp]=s.StartedAt;
             stamp.Margin=new Thickness(9,0,0,0);
-            var second=Columns(Text(name,12.5,p.Secondary,true),projectText,stamp);
+            var second=Columns(Text(name,12.5,agent.Label(p.Dark),true),projectText,stamp);
             second.Margin=new Thickness(0,2,0,0);
             block.Children.Add(second);
             if (!String.IsNullOrWhiteSpace(s.Preview))
@@ -86,17 +85,18 @@ namespace ClawdIsland
                 preview.Margin=new Thickness(0,4,0,0);
                 block.Children.Add(preview);
             }
-            var contents=Columns(mark,block,null);
+            var contents=Columns(agent.Mark(),block,null);
             contents.Margin=new Thickness(10,9,11,10);
-            var border=Box(contents,Brushes.Transparent,14);
+            var border=Box(contents,agent.Wash,14);
             border.BorderThickness=new Thickness(1);
-            border.BorderBrush=s.Unread||waiting?p.Emphasis:p.Line;
+            border.BorderBrush=waiting ? p.Emphasis : s.Unread ? agent.UnreadRim : p.Line;
             string details=(s.SummarizedTitle?"会话目标 · ":"")+s.Title+"\n"+name+
                 (project.Length>0?" · "+project:"")+
                 (String.IsNullOrWhiteSpace(s.Preview)?"":"\n最近要求 · "+s.Preview);
             if (claude) details+="\n单击切回原终端，已退出时可右键恢复会话";
             else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);
+            AutomationProperties.SetName(button,Status(s)+(s.Unread?" · 未读":"")+" · "+details);
             button.Margin=new Thickness(0,0,0,7);
             button.ToolTip=new ToolTip { Content=new TextBlock {
                 Text=details,MaxWidth=380,TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface }};

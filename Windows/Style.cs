@@ -158,15 +158,5 @@ namespace ClawdIsland
                 Art.Vertical("FFFFFFFF","C9FFFFFF","5A8A96A8","FCFFFFFF");
         }
         public Brush Color(string light,string dark) { return Art.Brush(Dark ? dark : light); }
-
-        public Brush Project(string name)
-        {
-            uint seed=0;
-            foreach (char c in name.ToLowerInvariant()) seed=unchecked(seed*31+c);
-            var light = new[]{"2564B0","8053AC","107A84","A44179","5254AA"};
-            var dark = new[]{"87C3FF","CBB0FF","70D7DE","FFACCE","A5B3FF"};
-            int index=(int)(seed%light.Length);
-            return Color(light[index],dark[index]);
-        }
     }
 }

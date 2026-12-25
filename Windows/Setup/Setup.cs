@@ -9,7 +9,7 @@ using System.Windows.Forms;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyTitle("Clawd Island Setup")]
 [assembly: AssemblyProduct("Glass Island for Windows")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
 
 namespace ClawdIsland.Setup
 {

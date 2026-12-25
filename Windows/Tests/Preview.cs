@@ -1,8 +1,11 @@
-// Offline preview tool. Compile with the other source files and /main:ClawdIsland.Island.
+// Offline preview tool. Run build.ps1 -Test to include the client icon resources.
 // The test window is never shown, so it does not poll the HUD or create a tray icon.
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -90,7 +93,78 @@ namespace ClawdIsland
             view.expanded=true;
             view.Capture(dir,"empty");
             view.CheckTitles(dir,now);
+            view.CheckAgents(dir,now);
             view.hud.Dispose();
+        }
+
+        void CheckAgents(string dir,double now)
+        {
+            mailEnabled=mailChecked=expanded=true;
+            mail=new MailSnapshot();
+            showTodos=showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo { Id=1,Title="核对发布说明",Priority="P1" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000a",
+                Source="claude",IsCli=true,Status="WAITING_FOR_APPROVAL",Workspace="Atlas",UpdatedAt=now-60,
+                Title="修复离线同步冲突",SummarizedTitle=true,Preview="保留本地修改，合并远端更新" });
+            state.Sessions.Add(new Session { Id="codex:00000000-0000-0000-0000-00000000000b",
+                Source="codex",Status="RUNNING",Workspace="Atlas",StartedAt=now-387,
+                Title="补齐断网重连测试",SummarizedTitle=true,Preview="验证重试时不会重复上传" });
+            state.Sessions.Add(new Session { Id="00000000-0000-0000-0000-00000000000c",
+                Source="antigravity",Status="DONE",Workspace="Atlas",UpdatedAt=now-940,
+                Title="优化同步进度提示",SummarizedTitle=true,Preview="对照设计稿调整进度条和提示文案" });
+
+            string[] names={"Claude Code · CLI","Codex","Antigravity"};
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-agents");
+                var colors=new HashSet<Color>();
+                var icons=new HashSet<BitmapSource>();
+                for (int i=0;i<names.Length;i++)
+                {
+                    var session=state.Sessions[i];
+                    string original=session.Status;
+                    var identity=VerifyAgent(session,names[i]);
+                    if (!colors.Add(identity.Item1) || !icons.Add(identity.Item2))
+                        throw new Exception("Duplicate agent color or icon for "+names[i]);
+                    session.Status=Active(session)?"DONE":"RUNNING";
+                    if (!identity.Equals(VerifyAgent(session,names[i])))
+                        throw new Exception("Agent identity changed with status for "+names[i]);
+                    session.Status=original;
+                }
+            }
+            Console.WriteLine("Passed light and dark agent marks, label colors, status changes and session click targets.");
+        }
+
+        static IEnumerable<DependencyObject> VisualChildren(DependencyObject root)
+        {
+            for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            {
+                var child=VisualTreeHelper.GetChild(root,i);
+                yield return child;
+                foreach (var nested in VisualChildren(child)) yield return nested;
+            }
+        }
+
+        Tuple<Color,BitmapSource> VerifyAgent(Session session,string name)
+        {
+            var card=SessionCard(session);
+            card.Measure(new Size(340,Double.PositiveInfinity));
+            card.Arrange(new Rect(0,0,340,card.DesiredSize.Height));
+            card.UpdateLayout();
+            var children=VisualChildren(card).ToList();
+            var mark=children.OfType<Border>().Single(b=>AutomationProperties.GetAutomationId(b)=="agent-"+session.Source);
+            var label=children.OfType<TextBlock>().Single(t=>t.Text==name);
+            var image=mark.Child as Image;
+            var icon=image==null ? null : image.Source as BitmapSource;
+            if (icon==null || !icon.IsFrozen || icon.PixelWidth<64 || mark.ActualWidth<=0 || mark.ActualHeight<=0 ||
+                mark.TranslatePoint(new Point(mark.ActualWidth,0),card).X>label.TranslatePoint(new Point(),card).X ||
+                !children.OfType<TextBlock>().Any(t=>t.Text==Status(session)))
+                throw new Exception("Missing left agent mark or session status for "+name);
+            var centre=new Point(mark.ActualWidth/2,mark.ActualHeight/2);
+            AssertTarget(card,(Button)card,mark.TranslatePoint(centre,card));
+            return Tuple.Create(((SolidColorBrush)label.Foreground).Color,icon);
         }
 
         void CheckTitles(string dir,double now)
@@ -203,13 +277,13 @@ namespace ClawdIsland
             if (buttons!=3) throw new Exception("Missing preview, ignore or accept control");
         }
 
-        static void AssertTarget(Border card,Button expected,Point at)
+        static void AssertTarget(FrameworkElement card,Button expected,Point at)
         {
             var hit=VisualTreeHelper.HitTest(card,at);
             var element=hit==null ? null : hit.VisualHit;
             while (element!=null && !(element is Button))
                 element=VisualTreeHelper.GetParent(element);
-            if (element!=expected) throw new Exception("Wrong inbox click target at "+at);
+            if (element!=expected) throw new Exception("Wrong card click target at "+at);
         }
 
         void Capture(string dir,string name)
