@@ -1,6 +1,10 @@
 # Glass Island
 
-**Windows 10 / 11** 用户请看 [Clawd Island 安装、使用与构建指南](Windows/README.md)。Windows 客户端使用 WPF，通过本机 Clawd Studio Kit 读取会话和待办。
+[v2.5.0 下载与发布说明](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) · [Windows 安装指南](Windows/README.md) · [macOS 构建说明](#构建与运行)
+
+## Windows 10 / 11
+
+Clawd Island 1.1 是 Glass Island 的 Windows 客户端。它使用 WPF，通过本机 Clawd Studio Kit 读取会话和待办。可下载[当前用户安装包](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland-Setup.exe)或[便携版](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland.exe)。两个文件均未签名，可用 [SHA-256 校验文件](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/SHA256SUMS.txt)核对。
 
 ## macOS
 
