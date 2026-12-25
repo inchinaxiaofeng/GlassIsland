@@ -1,0 +1,245 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+namespace ClawdIsland
+{
+    public sealed class Snapshot
+    {
+        public List<Session> Sessions { get; set; }
+        public List<Todo> Todos { get; set; }
+
+        public Snapshot()
+        {
+            Sessions = new List<Session>();
+            Todos = new List<Todo>();
+        }
+    }
+
+    public sealed class Session
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Preview { get; set; }
+        public string Workspace { get; set; }
+        public string Source { get; set; }
+        public string Status { get; set; }
+        public bool Unread { get; set; }
+        public bool IsCli { get; set; }
+        public double UpdatedAt { get; set; }
+        public double StartedAt { get; set; }
+
+        // Never open a link or copy shell text supplied by a session payload.
+        internal string ConversationId
+        {
+            get
+            {
+                var raw = Id ?? "";
+                if (Source == "codex" && raw.StartsWith("codex:", StringComparison.Ordinal))
+                    raw = raw.Substring(6);
+                Guid id;
+                return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) ? id.ToString("D") : "";
+            }
+        }
+
+        public string ResumeCommand
+        {
+            get
+            {
+                var id = ConversationId;
+                if (id.Length == 0) return "";
+                if (Source == "codex") return "codex resume " + id;
+                return Source == "antigravity" ? "agy --conversation " + id : "";
+            }
+        }
+    }
+
+    public sealed class Todo
+    {
+        public int Id { get; set; }
+        public string Title { get; set; }
+        public string Priority { get; set; }
+        public string Due { get; set; }
+        public string DueState { get; set; }
+        public bool Done { get; set; }
+        public bool Daily { get; set; }
+    }
+
+    public sealed class Hud : IDisposable
+    {
+        readonly HttpClient client;
+        readonly Func<string, bool> open;
+
+        public Hud() : this(new HttpClientHandler {
+            AllowAutoRedirect = false, UseProxy = false, UseCookies = false
+        }, OpenCodex) { }
+
+        internal Hud(HttpMessageHandler handler, Func<string, bool> openThread)
+        {
+            open = openThread;
+            client = new HttpClient(handler) {
+                BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
+                Timeout = TimeSpan.FromSeconds(4),
+                MaxResponseContentBufferSize = 2 * 1024 * 1024
+            };
+        }
+
+        public void Dispose() { client.Dispose(); }
+
+        // Keep the wire format separate from the view model. An explicitly
+        // empty requestPreview suppresses task, which may contain file paths.
+        sealed class State
+        {
+            public SessionRow[] sessions { get; set; }
+            public TodoRow[] todos { get; set; }
+        }
+
+        sealed class SessionRow
+        {
+            public string id { get; set; }
+            public string status { get; set; }
+            public string source { get; set; }
+            public string workspace { get; set; }
+            public string workspacePath { get; set; }
+            public string conversationTitle { get; set; }
+            public string task { get; set; }
+            public string requestPreview { get; set; }
+            public string lastEvent { get; set; }
+            public bool unread { get; set; }
+            public bool isCLI { get; set; }
+            public double updatedAt { get; set; }
+            public double statusSince { get; set; }
+
+            static string Clean(string value)
+            {
+                var text = (value ?? "").Trim();
+                // Short request previews can end in the middle of a structured
+                // client reply. Don't show its internal IDs or JSON in the UI.
+                if (text.StartsWith("<send_user_message_question_reply>", StringComparison.Ordinal)
+                    || text.StartsWith("<environment_context>", StringComparison.Ordinal)
+                    || text.StartsWith("<INSTRUCTIONS>", StringComparison.Ordinal)) return "";
+                if (text.StartsWith("# Files mentioned by the user:", StringComparison.Ordinal))
+                {
+                    var match = Regex.Match(text, @"## My request(?: for Codex)?:");
+                    if (!match.Success) return "";
+                    text = text.Substring(match.Index + match.Length);
+                }
+                var image = text.IndexOf("<image name=", StringComparison.Ordinal);
+                if (image >= 0) text = text.Substring(0, image);
+                text = Regex.Replace(text.Trim(), @"\s+", " ");
+                return text == "等待新任务" ? "" : text;
+            }
+
+            public Session ToSession()
+            {
+                var name = Clean(conversationTitle);
+                var preview = Clean(requestPreview ?? task);
+                if (name.Length == 0) name = preview;
+                if (name.Length == 0) name = "会话 " + id.Substring(Math.Max(0, id.Length - 8));
+                return new Session {
+                    Id = id, Title = name, Preview = preview == name ? "" : preview,
+                    Workspace = workspace ?? workspacePath ?? "",
+                    Source = source ?? (id.StartsWith("codex:", StringComparison.Ordinal) ? "codex" : "antigravity"),
+                    Status = lastEvent == "PermissionRequest" ? "WAITING_FOR_APPROVAL" : status,
+                    Unread = unread, IsCli = isCLI, UpdatedAt = updatedAt,
+                    StartedAt = statusSince > 0 ? statusSince : updatedAt
+                };
+            }
+        }
+
+        sealed class TodoRow
+        {
+            public int id { get; set; }
+            public string title { get; set; }
+            public string priority { get; set; }
+            public string due_time { get; set; }
+            public string due_state { get; set; }
+            public string status { get; set; }
+            public int is_daily { get; set; }
+        }
+
+        public async Task<Snapshot> ReadAsync()
+        {
+            var text = await client.GetStringAsync("state").ConfigureAwait(false);
+            var state = new JavaScriptSerializer().Deserialize<State>(text);
+            if (state == null || state.sessions == null || state.todos == null)
+                throw new InvalidDataException("面板数据不完整");
+            var snapshot = new Snapshot();
+            foreach (var row in state.sessions)
+                if (row != null && !String.IsNullOrEmpty(row.id) && !String.IsNullOrEmpty(row.status))
+                    snapshot.Sessions.Add(row.ToSession());
+            foreach (var row in state.todos)
+                if (row != null && row.id > 0)
+                    snapshot.Todos.Add(new Todo {
+                        Id = row.id, Title = row.title ?? "", Priority = row.priority ?? "P1",
+                        Due = row.due_time ?? "", DueState = row.due_state ?? "",
+                        Done = row.status == "done", Daily = row.is_daily != 0
+                    });
+            return snapshot;
+        }
+
+        sealed class Reply { public bool ok { get; set; } }
+
+        async Task PostAsync(string path, object body)
+        {
+            var json = new JavaScriptSerializer();
+            using (var content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json"))
+            using (var response = await client.PostAsync(path, content).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                var reply = json.Deserialize<Reply>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                if (reply == null || !reply.ok) throw new InvalidDataException("面板未确认本次操作");
+            }
+        }
+
+        public Task AddAsync(string title, string priority, bool daily)
+        {
+            if (String.IsNullOrWhiteSpace(title)) throw new ArgumentException("请填写待办内容");
+            return PostAsync("todo/add", new { title = title.Trim(), prio = priority, is_daily = daily });
+        }
+
+        public Task ToggleAsync(int id) { return PostAsync("todo/toggle", new { id }); }
+        public Task DeleteAsync(int id) { return PostAsync("todo/delete", new { id }); }
+        public Task PomoAsync(int id) { return PostAsync("todo/pomo", new { id }); }
+        public Task MarkReadAsync(string id) { return PostAsync("session/focus", new { id, workspace = "" }); }
+
+        static bool OpenCodex(string link)
+        {
+            try
+            {
+                using (var key = Registry.ClassesRoot.OpenSubKey("codex"))
+                    if (key == null || key.GetValue("URL Protocol") == null) return false;
+                using (Process.Start(new ProcessStartInfo(link) { UseShellExecute = true })) { }
+                return true;
+            }
+            catch (Win32Exception) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        public async Task<string> FocusAsync(Session session)
+        {
+            if (session.IsCli)
+                return session.ResumeCommand.Length > 0 ? "命令行会话，请右键复制恢复命令" : "请切换到原终端";
+            var id = session.ConversationId;
+            if (session.Source == "codex" && id.Length > 0 && open("codex://threads/" + id))
+            {
+                // A non-empty workspace would invoke the HUD's window search
+                // and could steal focus back from the requested conversation.
+                if (session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                return "";
+            }
+            if (String.IsNullOrWhiteSpace(session.Workspace) || session.Workspace == "-")
+                return "未找到可切换的项目窗口";
+            await PostAsync("session/focus", new { id = session.Id, workspace = session.Workspace }).ConfigureAwait(false);
+            return "";
+        }
+    }
+}

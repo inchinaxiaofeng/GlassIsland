@@ -1,5 +1,9 @@
 # Glass Island
 
+**Windows 10 / 11** 用户请看 [Clawd Island 安装、使用与构建指南](Windows/README.md)。Windows 客户端使用 WPF，通过本机 Clawd Studio Kit 读取会话和待办。
+
+## macOS
+
 Glass Island 2.4.22 是 macOS 共享浮窗宿主。收起时从左到右显示运行中的会话、未读会话和未完成待办。连接 Agent Mail Float 后，分隔线右侧显示邮箱未读数。
 
 <picture>
@@ -21,7 +25,7 @@ Glass Island 2.4.22 是 macOS 共享浮窗宿主。收起时从左到右显示�
 
 ## 维护边界
 
-[本仓库的 FloatingPanel](FloatingPanel/) 是 Glass Island 唯一维护的原生宿主源码。Glass Island 负责原生界面与交互、会话跳转、共享岛、应用标识、签名与构建、辅助功能引导、部署和回滚。是否允许使用私钥、是否授予辅助功能权限由用户本人决定。
+[本仓库的 FloatingPanel](FloatingPanel/) 是 Glass Island 的 macOS 原生宿主源码。Glass Island 负责原生界面与交互、会话跳转、共享岛、应用标识、签名与构建、辅助功能引导、部署和回滚。是否允许使用私钥、是否授予辅助功能权限由用户本人决定。
 
 Glass Island 管理共享条、屏幕位置和面板切换。橙色图标对应 Clawd Studio Kit，其原生会话与待办面板目前随宿主构建。Agent Mail Float 和 Relay 各自绘制并发布展开界面。仅更新这两个应用的界面无需重新构建 Glass Island。更新命令行工具时，请分别核对运行中的桌面客户端版本。
 

@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using ClawdIsland;
+
+// Build with Hud.cs. The handler never connects to a user's HUD or opens a link.
+static class HudTests
+{
+    const string Id = "00000000-0000-0000-0000-00000000000a";
+    sealed class Fake : HttpMessageHandler
+    {
+        public string Reply, Last;
+        public HttpStatusCode Code = HttpStatusCode.OK;
+        public Dictionary<string, object> Body;
+        public int Calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            Check(request.RequestUri.GetLeftPart(UriPartial.Authority) == "http://127.0.0.1:23338", "loopback");
+            Last = request.Method.Method + " " + request.RequestUri.AbsolutePath;
+            if (request.Content != null)
+            {
+                Check(request.Content.Headers.ContentType.MediaType == "application/json", "JSON");
+                var json = await request.Content.ReadAsStringAsync();
+                Body = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            }
+            return new HttpResponseMessage(Code) { Content = new StringContent(Reply, Encoding.UTF8, "application/json") };
+        }
+    }
+
+    static void Check(bool value, string label)
+    {
+        if (!value) throw new Exception(label);
+    }
+
+    static async Task Run()
+    {
+        var fake = new Fake();
+        string launched = null;
+        bool accepted = true;
+        using (var hud = new Hud(fake, link => { launched = link; return accepted; }))
+        {
+            fake.Reply = @"{""sessions"":[
+                {""id"":""codex:00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",
+                 ""conversationTitle"":"" 项目  监控 "",""requestPreview"":""检查结果"",""workspace"":""中文 项目"",
+                 ""unread"":true,""updatedAt"":123.45,""statusSince"":122},
+                {""id"":""b"",""status"":""BG_WAIT"",""task"":""# Files mentioned by the user: private.txt""},
+                {""id"":""c"",""status"":""RUNNING"",""requestPreview"":"""",""task"":""private""},
+                {""id"":""d"",""status"":""IDLE"",""conversationTitle"":""文档"",""task"":""文档""},
+                {""id"":""internal"",""status"":""IDLE"",""conversationTitle"":""讨论"",""requestPreview"":""<send_user_message_question_reply> [part...""},
+                {""id"":""e"",""status"":""RUNNING"",""task"":""旧版任务"",""isCLI"":true,""lastEvent"":""PermissionRequest""}
+              ],""todos"":[{""id"":1,""title"":""复盘"",""priority"":""P0"",""due_time"":""18:00"",
+                 ""due_state"":""soon"",""status"":""done"",""is_daily"":1}]}";
+            var data = await hud.ReadAsync();
+            Check(fake.Last == "GET /api/state" && data.Sessions.Count == 6, "state");
+            var s = data.Sessions[0];
+            Check(s.Source == "codex" && s.Title == "项目 监控" && s.Preview == "检查结果", "card");
+            Check(s.Unread && s.UpdatedAt == 123.45 && s.StartedAt == 122, "timing");
+            Check(data.Sessions[1].Title == "会话 b" && data.Sessions[2].Title == "会话 c", "hide attachments");
+            Check(data.Sessions[3].Preview == "" && data.Sessions[5].Title == "旧版任务", "fallback");
+            Check(data.Sessions[4].Preview == "" && data.Sessions[4].Title == "讨论", "client message");
+            Check(data.Sessions[5].IsCli && data.Sessions[5].Status == "WAITING_FOR_APPROVAL", "waiting");
+            var t = data.Todos[0];
+            Check(t.Id == 1 && t.Title == "复盘" && t.Priority == "P0" && t.Done && t.Daily &&
+                  t.Due == "18:00" && t.DueState == "soon", "task");
+
+            fake.Reply = @"{""ok"":true}";
+            await hud.AddAsync(" 计划 \"A\" 🎯 18:00 ", "P2", true);
+            Check(fake.Last == "POST /api/todo/add" && (string)fake.Body["title"] == "计划 \"A\" 🎯 18:00"
+                && (string)fake.Body["prio"] == "P2" && (bool)fake.Body["is_daily"], "add");
+            await hud.ToggleAsync(11);
+            Check(fake.Last == "POST /api/todo/toggle" && (int)fake.Body["id"] == 11, "toggle");
+            await hud.DeleteAsync(12);
+            Check(fake.Last == "POST /api/todo/delete" && (int)fake.Body["id"] == 12, "delete");
+            await hud.PomoAsync(13);
+            Check(fake.Last == "POST /api/todo/pomo" && (int)fake.Body["id"] == 13, "pomo");
+
+            Check(await hud.FocusAsync(s) == "" && launched == "codex://threads/" + Id, "launch");
+            Check(fake.Last == "POST /api/session/focus" && (string)fake.Body["id"] == s.Id
+                && (string)fake.Body["workspace"] == "", "acknowledge only");
+            accepted = false;
+            await hud.FocusAsync(s);
+            Check((string)fake.Body["workspace"] == "中文 项目", "fallback");
+            int count = fake.Calls;
+            launched = null;
+            s.IsCli = true;
+            Check(await hud.FocusAsync(s) != "" && s.ResumeCommand == "codex resume " + Id, "terminal");
+            s.IsCli = false;
+            s.Workspace = "";
+            s.Id += "&start";
+            Check(await hud.FocusAsync(s) != "" && s.ResumeCommand == "", "reject malformed IDs");
+            Check(launched == null && fake.Calls == count, "preserve unread");
+            await hud.MarkReadAsync("codex:example");
+            Check(fake.Last == "POST /api/session/focus" && (string)fake.Body["id"] == "codex:example"
+                && (string)fake.Body["workspace"] == "" && launched == null, "explicit acknowledge");
+            fake.Reply = @"{""ok"":false}";
+            try { await hud.ToggleAsync(1); throw new Exception("failed mutation ignored"); }
+            catch (InvalidDataException) { }
+            fake.Code = HttpStatusCode.Forbidden;
+            try { await hud.ReadAsync(); throw new Exception("invalid status ignored"); }
+            catch (HttpRequestException) { }
+        }
+    }
+
+    static void Main()
+    {
+        Run().GetAwaiter().GetResult();
+        Console.WriteLine("HUD checks passed.");
+    }
+}

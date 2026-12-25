@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+
+namespace ClawdIsland
+{
+    internal sealed partial class Island : Window
+    {
+        readonly Hud hud = new Hud();
+        readonly DispatcherTimer beat = new DispatcherTimer { Interval=TimeSpan.FromSeconds(1) };
+        readonly DispatcherTimer messageTimeout = new DispatcherTimer { Interval=TimeSpan.FromSeconds(3.5) };
+        readonly Dictionary<TextBlock,double> runningClocks = new Dictionary<TextBlock,double>();
+        static readonly DateTime Epoch = new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc);
+        Desktop desktop;
+        Palette palette;
+        Snapshot state = new Snapshot();
+        bool online, loadedOnce, expanded, showTodos, wide, closed, working, polling, dragging;
+        int revision;
+        bool pendingLayout;
+        ScrollViewer scroll;
+        TextBlock timer;
+        Grid surface;
+        string message = "";
+        int focusId;
+        DateTime deadline;
+        bool editing, daily;
+        string draft = "", priority = "P1";
+
+        internal Island()
+        {
+            Title="Clawd Island";
+            WindowStyle=WindowStyle.None;
+            ResizeMode=ResizeMode.NoResize;
+            AllowsTransparency=true;
+            Background=Brushes.Transparent;
+            WindowStartupLocation=WindowStartupLocation.Manual;
+            ShowActivated=false;
+            ShowInTaskbar=false;
+            SizeToContent=SizeToContent.Manual;
+            Topmost=true;
+            Width=196;
+            Height=58;
+            FontFamily=Art.Typeface;
+            UseLayoutRounding=true;
+            TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+            ReadTheme();
+            SourceInitialized += delegate {
+                desktop=new Desktop(this);
+                desktop.DisplayChanged += delegate {
+                    if (theme=="system") palette=new Palette(Art.SystemDark());
+                    Render(false);
+                };
+                Render(false);
+            };
+            Loaded += delegate { CreateTray(); beat.Start(); Tick(); };
+            Closed += delegate {
+                closed=true;
+                beat.Stop(); messageTimeout.Stop();
+                DisposeTray();
+                if (desktop!=null) desktop.Dispose();
+                hud.Dispose();
+            };
+            beat.Tick += delegate { Tick(); };
+            messageTimeout.Tick += delegate { messageTimeout.Stop(); message=""; Render(false); };
+            PreviewKeyDown += HandleKey;
+        }
+
+        static bool Active(Session s) { return s.Status=="RUNNING" || s.Status=="BG_WAIT"; }
+        static bool Waiting(Session s)
+        {
+            return s.Status=="WAITING_FOR_INPUT" || s.Status=="WAITING_FOR_USER" ||
+                s.Status=="WAITING_INPUT" || s.Status=="AWAITING_USER_INPUT" || s.Status=="WAITING_FOR_APPROVAL";
+        }
+        static string Number(int count) { return count>99 ? "99+" : count.ToString(); }
+        static string Elapsed(double start)
+        {
+            double now=(DateTime.UtcNow-Epoch).TotalSeconds;
+            if (start<=0 || start>now) return "0:00";
+            var ts=TimeSpan.FromSeconds(now-start);
+            return (int)ts.TotalMinutes+":"+ts.Seconds.ToString("00");
+        }
+
+        // Ignore heartbeat timestamps when comparing active rows. Retain the
+        // scroll position, keyboard focus and mouse capture while data is stable.
+        static bool Same(Snapshot a, Snapshot b)
+        {
+            return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt})
+                .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt}))
+              && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState})
+                .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}));
+        }
+
+        static bool NewSignal(Snapshot a, Snapshot b)
+        {
+            return b.Sessions.Any(s=>a.Sessions.Any(prev=>prev.Id==s.Id &&
+                ((!prev.Unread && s.Unread) || (!Waiting(prev) && Waiting(s)) ||
+                 (Active(prev) && (s.Status=="DONE" || s.Status=="ERROR")))) ||
+                 ((s.Unread || Waiting(s)) && a.Sessions.All(prev=>prev.Id!=s.Id)));
+        }
+
+        async void Tick()
+        {
+            foreach (var clock in runningClocks) clock.Key.Text=Elapsed(clock.Value);
+            if (focusId!=0)
+            {
+                if (deadline<=DateTime.UtcNow)
+                {
+                    int id=focusId;
+                    focusId=0;
+                    Render(false);
+                    try { await hud.PomoAsync(id); }
+                    catch (Exception) { if (!closed) Notice("专注结束，未能记录本次计时"); }
+                }
+                else if (timer!=null) timer.Text=Remaining();
+            }
+            if (!closed && !polling && !working) await RefreshState();
+        }
+
+        async Task RefreshState(bool afterAction=false)
+        {
+            polling=true;
+            int version=revision;
+            Snapshot next=null;
+            try { next=await hud.ReadAsync(); }
+            catch (Exception) { /* Keep the window available while the HUD restarts. */ }
+            finally { polling=false; }
+            if (closed || version!=revision) return;
+            bool changed=pendingLayout || !loadedOnce || online!=(next!=null);
+            bool signal=false;
+            if (next!=null)
+            {
+                if (focusId!=0 && !next.Todos.Any(t=>t.Id==focusId))
+                {
+                    focusId=0;
+                    changed=true;
+                }
+                signal=online && NewSignal(state,next);
+                changed=changed || !Same(state,next);
+                state=next;
+            }
+            online=next!=null;
+            loadedOnce=true;
+            if (!online && !requestedStart) StartHud();
+            requestedStart=true;
+            if (!changed) return;
+            if (dragging || (!afterAction && editing && expanded && showTodos && online))
+            {
+                pendingLayout=true;
+                return;
+            }
+            Render(false);
+            if (signal && !expanded && Art.Motion)
+            {
+                var glow=new DropShadowEffect { Color=Art.Brush("FF8143").Color, ShadowDepth=0, BlurRadius=16 };
+                surface.Effect=glow;
+                var blink=new DoubleAnimation(.94,0,TimeSpan.FromMilliseconds(920));
+                blink.Completed+=delegate { if (surface.Effect==glow) surface.Effect=null; };
+                glow.BeginAnimation(DropShadowEffect.OpacityProperty,blink);
+            }
+        }
+
+        void Notice(string text)
+        {
+            if (closed) return;
+            message=text;
+            messageTimeout.Stop(); messageTimeout.Start();
+            if (expanded) Render(false);
+            else if (tray!=null) tray.ShowBalloonTip(3500,"Clawd Island",text,System.Windows.Forms.ToolTipIcon.Info);
+        }
+
+        async void Act(Func<Task> action, Action success=null)
+        {
+            if (working || closed) return;
+            working=true;
+            ++revision;
+            try
+            {
+                await action();
+                if (!closed && success!=null) success();
+            }
+            catch (Exception) { Notice("操作未确认，请检查面板状态"); }
+            try { if (!closed) await RefreshState(true); }
+            finally { working=false; }
+        }
+
+        internal void Expand(bool todos)
+        {
+            bool opening=!expanded;
+            if (opening || todos!=showTodos) scroll=null;
+            expanded=true;
+            showTodos=todos;
+            Render(opening);
+            Activate();
+        }
+
+        void Collapse()
+        {
+            if (!expanded) return;
+            expanded=false;
+            editing=false;
+            message="";
+            scroll=null;
+            Keyboard.ClearFocus();
+            Render(true);
+        }
+
+        void HandleKey(object sender,KeyEventArgs e)
+        {
+            if (!expanded) return;
+            if (e.Key==Key.Escape)
+            {
+                if (editing) { editing=false; Render(false); }
+                else Collapse();
+                e.Handled=true;
+            }
+            else if (!editing && !e.IsRepeat)
+            {
+                if (e.Key==Key.Tab) { Expand(!showTodos); e.Handled=true; }
+                if (Keyboard.Modifiers==ModifierKeys.Control && (e.Key==Key.D1 || e.Key==Key.D2))
+                { Expand(e.Key==Key.D2); e.Handled=true; }
+            }
+        }
+
+        void Handle(FrameworkElement target,Action<Point> click)
+        {
+            Point origin=new Point();
+            target.Cursor=Cursors.Hand;
+            target.MouseLeftButtonDown += (sender,e) => {
+                origin=e.GetPosition(target);
+                target.CaptureMouse();
+                e.Handled=true;
+            };
+            target.MouseMove += (sender,e) => {
+                if (!target.IsMouseCaptured || e.LeftButton!=MouseButtonState.Pressed ||
+                    (e.GetPosition(target)-origin).Length<4) return;
+                target.ReleaseMouseCapture();
+                dragging=true;
+                try { desktop.Drag(); }
+                finally { dragging=false; Render(false); }
+            };
+            target.MouseLeftButtonUp += (sender,e) => {
+                if (!target.IsMouseCaptured) return;
+                target.ReleaseMouseCapture();
+                e.Handled=true;
+                click(origin);
+            };
+        }
+
+        string Remaining()
+        {
+            var left=TimeSpan.FromSeconds(Math.Max(0,Math.Ceiling((deadline-DateTime.UtcNow).TotalSeconds)));
+            return left.Minutes.ToString("00")+":"+left.Seconds.ToString("00");
+        }
+
+        void Render(bool animate)
+        {
+            if (closed) return;
+            pendingLayout=false;
+            double offset=scroll==null ? 0 : scroll.VerticalOffset;
+            scroll=null;
+            timer=null;
+            runningClocks.Clear();
+            var p=palette;
+            int extra=online ? new[]{state.Sessions.Count(Active),state.Sessions.Count(s=>s.Unread),
+                state.Todos.Count(t=>!t.Done)}.Sum(n=>n>99?16:n>9?6:0) : 0;
+            if (online && state.Sessions.Count(Waiting)>9) extra+=18;
+            double width=expanded ? (wide ? 516 : 390) : 176+extra+(focusId==0?0:56);
+            if (desktop!=null) width=Math.Min(width,Math.Max(290,desktop.MaximumWidth-20));
+            double maxHeight=desktop==null ? 650 : Math.Max(210,desktop.MaximumHeight-36);
+            FrameworkElement inner=expanded ? PanelContent(width,maxHeight) : Capsule();
+            inner.Measure(new Size(width-2,Double.PositiveInfinity));
+            double height=expanded ? Math.Ceiling(inner.DesiredSize.Height)+2 : 38;
+            var radius=new CornerRadius(expanded ? 27 : 19);
+            var glass = new Border {
+                CornerRadius=radius, BorderThickness=new Thickness(1), BorderBrush=p.Rim,
+                Background=expanded ? p.Glass : p.Dark ?
+                    Art.Vertical("F9505156","F52D2E33","F226272C","F6404148") :
+                    Art.Vertical("FCFDFEFF","EDE0E6F0","E4D7DEEA","F4F0F4FA"),
+                Effect=new DropShadowEffect { BlurRadius=13, ShadowDepth=2, Direction=270,
+                    Opacity=p.Dark?.44:.23, Color=Colors.Black }
+            };
+            surface=new Grid { Margin=new Thickness(10), Background=null };
+            surface.Children.Add(glass);
+            inner.Margin=new Thickness(1);
+            surface.Children.Add(inner);
+            Content=surface;
+            if (desktop!=null) desktop.Resize(width+20,height+20,expanded);
+            else { Width=width+20; Height=height+20; }
+            if (scroll!=null && offset>0) scroll.ScrollToVerticalOffset(offset);
+            if (animate && Art.Motion)
+            {
+                var scale=new ScaleTransform(1,1);
+                glass.RenderTransformOrigin=new Point(.5,0);
+                glass.RenderTransform=scale;
+                var duration=TimeSpan.FromMilliseconds(expanded ? 230 : 140);
+                var ease=new CubicEase { EasingMode=EasingMode.EaseOut };
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(
+                    expanded ? .52 : .89,1,duration){ EasingFunction=ease });
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(
+                    expanded ? .18 : .85,1,duration){ EasingFunction=ease });
+                inner.Opacity=0;
+                inner.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,
+                    TimeSpan.FromMilliseconds(155)){ BeginTime=TimeSpan.FromMilliseconds(expanded ? 80 : 0) });
+            }
+            if (tray!=null) tray.Text=online ? "Clawd Island  ·  "+state.Sessions.Count(Active)+" 运行中   "+
+                state.Sessions.Count(s=>s.Unread)+" 未读   "+state.Todos.Count(t=>!t.Done)+" 待办" : "Clawd Island · 未连接";
+        }
+    }
+}
