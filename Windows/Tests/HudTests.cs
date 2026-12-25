@@ -202,6 +202,7 @@ static class HudTests
                 {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""isCLI"":true,""workspacePath"":""C:\\Test""}
             ],""todos"":[]}";
             var items=(await hud.ReadAsync()).Sessions;
+            fake.Reply=@"{""ok"":true}";
             items[1].Unread=items[2].Unread=true;
             int calls=fake.Calls;
             Check(items[0].HasClaudeJob && items[0].ResumeCommand=="claude attach beef0001","local worker metadata");
