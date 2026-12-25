@@ -4,6 +4,8 @@ using System.IO;
 using System.Threading;
 using System.Windows;
 using Anchor = ClawdIsland.Desktop.Anchor;
+using Edge = ClawdIsland.Desktop.Edge;
+using Desktop = ClawdIsland.Desktop;
 
 // Compile with Desktop.cs. No real desktop, monitor or user profile is used.
 static class PlacementTests
@@ -49,11 +51,45 @@ static class PlacementTests
                    "position survives a change in decimal separator");
             File.WriteAllLines(path, new[] { "xyz", "NaN", "1" });
             Verify(Anchor.Load(path).Id == null, "ignore invalid position");
+            Verify(Desktop.ReadPanelSize(path).IsEmpty,"ignore position file as a size");
+            Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("fr-FR");
+            var size=new Size(620.5,391.75);
+            Verify(Desktop.SavePanelSize(path,size),"save manual panel size");
+            Thread.CurrentThread.CurrentCulture=CultureInfo.InvariantCulture;
+            Verify(Desktop.ReadPanelSize(path)==size,"DIP size survives locale switch");
+            foreach (var bad in new[]{"40","-400","NaN","Infinity","900000","bad"})
+            {
+                File.WriteAllLines(path,new[]{bad,"500"});
+                Verify(Desktop.ReadPanelSize(path).IsEmpty,"ignore invalid width");
+            }
+            Verify(Desktop.SavePanelSize(path,Size.Empty) && Desktop.ReadPanelSize(path).IsEmpty,"reset auto size");
         }
         finally
         {
             Thread.CurrentThread.CurrentCulture = original;
             File.Delete(path);
+        }
+    }
+
+    static void CheckResize(Rect work,double dpi)
+    {
+        Rect start=new Anchor {X=.5,Y=.18}.Frame(work,dpi,410,390);
+        foreach (var x in new[]{Edge.None,Edge.Left,Edge.Right})
+        foreach (var y in new[]{Edge.None,Edge.Top,Edge.Bottom})
+        foreach (double move in new[]{-9000,-67,0,81,9000})
+        {
+            var frame=Desktop.Stretch(start,work,dpi,x|y,new Vector(move,-move));
+            Verify(x==Edge.Left || frame.Left==start.Left,"left edge moved");
+            Verify(x==Edge.Right || frame.Right==start.Right,"right edge moved");
+            Verify(y==Edge.Top || frame.Top==start.Top,"top edge moved");
+            Verify(y==Edge.Bottom || frame.Bottom==start.Bottom,"bottom edge moved");
+            Verify(frame.Width>=Math.Min((Desktop.MinPanelWidth+20)*dpi,start.Width) &&
+                   frame.Height>=Math.Min((Desktop.MinPanelHeight+20)*dpi,start.Height),"size below minimum");
+            var visible=frame;
+            visible.Inflate(-10*dpi,-10*dpi);
+            Verify(work.Contains(visible),"resize escaped work area");
+            var anchor=Anchor.FromResize(frame,work,dpi,"display");
+            Verify(anchor.Frame(work,dpi,frame.Width/dpi,frame.Height/dpi)==frame,"jump on release");
         }
     }
 
@@ -86,6 +122,9 @@ static class PlacementTests
         foreach (var size in new[] { new Size(196, 58), new Size(410, 520), new Size(536, 610) })
             CheckBounds(work, dpi, size);
 
+        foreach (var monitor in new[]{portrait,wide,moved,laptop,new Rect(38,48,521,420)})
+            foreach (double dpi in new[]{1.0,1.25,1.5,1.75,2.0,2.5,3.0})
+                CheckResize(monitor,dpi);
         CheckPersistence(free);
         Console.WriteLine("Verified " + count + " geometry and persistence assertions.");
     }

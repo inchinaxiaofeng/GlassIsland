@@ -50,9 +50,8 @@ static class HudTests
         if (!value) throw new Exception(label);
     }
 
-    static void CheckLinks()
+    static void CheckLinks(FeishuSource item)
     {
-        var item = new InboxItem();
         foreach (var url in new[] { Chat, ThreadLink })
         {
             item.Url = url;
@@ -74,6 +73,27 @@ static class HudTests
             item.Url = value;
             Check(item.Url == "" && item.OriginalTarget(false) == "" && item.OriginalTarget(true) == "",
                   "reject noncanonical original link");
+        }
+    }
+
+    static async Task CheckTodoLinks()
+    {
+        var fake = new Fake();
+        using (var hud = new Hud(fake, _ => { throw new Exception("unexpected launch"); }))
+        {
+            fake.Reply = @"{""sessions"":[],""todos"":[
+                {""id"":1,""title"":""跟进发布"",""inbox_url"":""" + Chat + @"""},
+                {""id"":2,""title"":""核对报告"",""status"":""done"",""inbox_url"":""" + ThreadLink + @"""},
+                {""id"":3,""title"":""手动添加""},
+                {""id"":4,""inbox_url"":""file:///example""},
+                {""id"":5,""inbox_url"":{""href"":""" + Chat + @"""}},
+                {""id"":6,""inbox_url"":null}]}";
+            var tasks = (await hud.ReadAsync()).Todos;
+            Check(tasks.Count == 6 && fake.Calls == 1, "links require no secondary lookup");
+            Check(tasks[0].Url == Chat && tasks[0].Due == "", "accepted task without deadline");
+            Check(tasks[1].Done && tasks[1].Url == ThreadLink, "completed task keeps thread position");
+            for (int i = 2; i < tasks.Count; ++i)
+                Check(tasks[i].Id == i+1 && tasks[i].Url == "", "bad optional link preserves task");
         }
     }
 
@@ -130,6 +150,82 @@ static class HudTests
         }
     }
 
+    static async Task CheckSessionTitles()
+    {
+        var fake = new Fake();
+        using (var hud = new Hud(fake,_=>{ throw new Exception("unexpected link"); }))
+        {
+            fake.Reply=@"{""sessions"":[
+                {""id"":""claude:s1"",""workspace"":""same"",""status"":""RUNNING"",""summarizedTitle"":true,
+                 ""conversationTitle"":""排查离线同步失败"",""requestPreview"":""核对重试次数""},
+                {""id"":""claude:s2"",""workspace"":""same"",""status"":""RUNNING"",""summarizedTitle"":true,
+                 ""conversationTitle"":""更新架构设计文档"",""requestPreview"":""<task-notification><task-id>hidden""},
+                {""id"":""claude:s3"",""workspace"":""same"",""status"":""RUNNING"",
+                 ""conversationTitle"":""<task-notification> hidden"",""requestPreview"":""<system-reminder> hidden""},
+                {""id"":""codex:s4"",""status"":""DONE"",""conversationTitle"":""https://example.test/private"",
+                 ""requestPreview"":""# Files mentioned by the user: hidden ## My request: 调整主题""},
+                {""id"":""codex:s5"",""status"":""DONE"",""workspace"":""https-github-com-example-repo"",
+                 ""conversationTitle"":""C:\\Private directory\\file.md"",""requestPreview"":""<local-command-stdout>hidden""},
+                {""id"":""codex:s6"",""status"":""RUNNING"",""task"":""[https://example.test](https://example.test) 检查安装包""},
+                {""id"":""s7"",""status"":""DONE"",""conversationTitle"":""手动命名"",""requestPreview"":""手动命名""},
+                {""id"":""s8"",""status"":""DONE"",""conversationTitle"":""<hook_event> hidden"",""requestPreview"":""继续""}
+            ],""todos"":[]}";
+            var cards=(await hud.ReadAsync()).Sessions;
+            Check(cards[0].SummarizedTitle && cards[0].Title=="排查离线同步失败" && cards[0].Preview=="核对重试次数",
+                  "stable summary with a separate request");
+            Check(cards[1].Title=="更新架构设计文档" && cards[1].Preview=="","suppress task XML");
+            Check(cards[2].Title=="same · s3" && cards[2].Preview=="","project and short id fallback");
+            Check(cards[3].Title=="调整主题" && cards[3].Preview=="","prefer request to old URL title");
+            Check(cards[4].Title=="会话 s5" && Session.ProjectLabel(cards[4].Workspace)=="","hide path and slug");
+            Check(cards[5].Title=="检查安装包","remove URL wrappers");
+            Check(cards[6].Title=="手动命名" && !cards[6].SummarizedTitle && cards[6].Preview=="","legacy name");
+            Check(cards[7].Title=="会话 s8" && cards[7].Preview=="","ignore metadata and short confirmations");
+        }
+    }
+
+    static async Task CheckClientRouting()
+    {
+        var fake=new Fake();
+        string link=null, requested=null;
+        using (var hud=new Hud(fake,x=>{ link=x; return true; },null,null,
+            ()=>new Dictionary<string,string> { {Id,"beef0001"} },
+            (agent,id,cwd,resume)=>{
+                Check(id==Id && cwd==@"C:\Test","use exact original session and working directory");
+                requested=agent+(resume?" restore":" focus");
+                return Task.FromResult(AgentTerminal.Route(agent,resume,agent=="codex" || resume ? 0 : 1,
+                    ()=>"",()=>true));
+            }))
+        {
+            fake.Reply=@"{""sessions"":[
+                {""id"":""claude:00000000-0000-0000-0000-00000000000a"",""status"":""DONE""},
+                {""id"":""codex:00000000-0000-0000-0000-00000000000a"",""status"":""BG_WAIT"",""isCLI"":true,""workspacePath"":""C:\\Test""},
+                {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""isCLI"":true,""workspacePath"":""C:\\Test""}
+            ],""todos"":[]}";
+            var items=(await hud.ReadAsync()).Sessions;
+            items[1].Unread=items[2].Unread=true;
+            int calls=fake.Calls;
+            Check(items[0].HasClaudeJob && items[0].ResumeCommand=="claude attach beef0001","local worker metadata");
+            Check(items[1].IsBackground && !items[1].HasClaudeJob && items[1].ResumeCommand=="codex resume "+Id,
+                "waiting client is not a Claude job");
+            Check(await hud.FocusAsync(items[1])=="" && requested=="codex focus" && link=="codex://threads/"+Id &&
+                fake.Calls==calls,"fall back to exact desktop thread without acknowledging CLI focus");
+            link=null;
+            Check(!String.IsNullOrEmpty(await hud.FocusAsync(items[1],true)) && requested=="codex restore" &&
+                link==null && fake.Calls==calls,"CLI restore preserves unread");
+            items[1].IsCli=false;
+            requested=null;
+            Check(await hud.FocusAsync(items[1])=="" && requested==null && link=="codex://threads/"+Id,
+                "desktop click bypasses terminal detection");
+            Check(!String.IsNullOrEmpty(await hud.FocusAsync(items[1],true)) && requested=="codex restore" &&
+                fake.Calls==calls+1,"desktop explicit restore preserves unread");
+            Check(!items[2].IsBackground && items[2].ResumeCommand=="agy --conversation "+Id &&
+                await hud.FocusAsync(items[2])=="" && requested=="antigravity focus" && fake.Calls==calls+2,
+                "Antigravity CLI focus acknowledges the session");
+            Check(!String.IsNullOrEmpty(await hud.FocusAsync(items[2],true)) && requested=="antigravity restore" &&
+                fake.Calls==calls+2,"Antigravity restore preserves unread");
+        }
+    }
+
     static async Task CheckClaudeFocus()
     {
         var fake = new Fake();
@@ -155,21 +251,31 @@ static class HudTests
                 fake.Last=="POST /api/session/focus" && (string)fake.Body["workspace"]=="" &&
                 (string)fake.Body["id"]==item.Id,"successful focus only acknowledges this session");
             result=ClaudeTerminal.Open(Id, item.WorkspacePath, true, new List<ClaudeTerminal.Record>(), false,
-                row=>{throw new Exception("unexpected window");}, (id,cwd)=>true);
+                row=>{throw new Exception("unexpected window");}, (id,cwd)=>true,
+                row=>{throw new Exception("unexpected attach");});
             Check(!String.IsNullOrEmpty(await hud.FocusAsync(item,true)) && restore && requests==3 &&
                 fake.Calls==previous+1,"launching a new process preserves unread");
             result="";
             Check(await hud.FocusAsync(item,true)=="" && restore && requests==4 &&
                 fake.Calls==previous+2,"explicit restore can focus an existing session and acknowledge it");
+            var worker=new ClaudeTerminal.Record { sessionId=Id, entrypoint="cli", kind="bg", jobId="beef0001" };
+            result=ClaudeTerminal.Open(Id,item.WorkspacePath,false,new List<ClaudeTerminal.Record>{worker},false,
+                row=>{throw new Exception("unexpected window");}, (id,cwd)=>false, row=>true);
+            Check(!String.IsNullOrEmpty(await hud.FocusAsync(item)) && requests==5 && fake.Calls==previous+2,
+                "starting a background connection preserves unread");
             item.Id+=" & launch";
-            Check(await hud.FocusAsync(item,true)!="" && requests==4,"never route invalid IDs");
+            Check(await hud.FocusAsync(item,true)!="" && requests==5,"never route invalid IDs");
         }
     }
 
     static async Task Run()
     {
+        await CheckSessionTitles();
         await CheckClaudeFocus();
-        CheckLinks();
+        await CheckClientRouting();
+        CheckLinks(new InboxItem());
+        CheckLinks(new Todo());
+        await CheckTodoLinks();
         await CheckOriginal();
         var fake = new Fake();
         string launched = null;

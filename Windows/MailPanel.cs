@@ -224,12 +224,11 @@ namespace ClawdIsland
             }
         }
 
-        void AddMailPanel(StackPanel panel,double maxHeight)
+        FrameworkElement MailPanel(double maxHeight)
         {
             var p=palette;
             var top=mailSelection==null ? MailFilters() : ThreadHeader();
             top.Margin=new Thickness(0,0,0,8);
-            panel.Children.Add(top);
             var rows=new StackPanel();
             if (mailSelection==null) MailRows(rows); else ThreadRows(rows);
             if (rows.Children.Count>0) ((FrameworkElement)rows.Children[rows.Children.Count-1]).Margin=new Thickness(0);
@@ -239,8 +238,7 @@ namespace ClawdIsland
                 MaxHeight=Math.Max(64,Math.Min(wide?510:355,maxHeight-175)),
                 PanningMode=PanningMode.VerticalOnly
             };
-            panel.Children.Add(scroll);
-            panel.Children.Add(new Border {Height=1,Background=p.Line,Margin=new Thickness(0,11,0,8)});
+            var line=new Border {Height=1,Background=p.Line,Margin=new Thickness(0,11,0,8)};
             var status=Row(new Border {Width=6,Height=6,CornerRadius=new CornerRadius(3),
                 Background=mail==null?p.Amber:p.Green},Space(6),
                 Text(mail==null?"未连接":"本机 · human",12,p.Secondary));
@@ -249,10 +247,10 @@ namespace ClawdIsland
             var web=Row(Text("邮件工作台",12.5,p.Green,true),Space(5),Art.Icon("go",p.Green,14,2.2));
             web.Margin=new Thickness(9,6,9,6);
             var actions=Row(ButtonFor(web,"在浏览器打开本机 Agent Mail",OpenMailWeb),Space(4),
-                Tool(wide?"small":"large",wide?"还原面板":"放大面板",()=>{ wide=!wide; Render(false); },p.Secondary,16));
+                SizeTool());
             var footer=Columns(status,null,actions);
             footer.Margin=new Thickness(0,0,0,11);
-            panel.Children.Add(footer);
+            return StretchRows(scroll,top,scroll,line,footer);
         }
     }
 }

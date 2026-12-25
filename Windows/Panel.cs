@@ -188,6 +188,7 @@ namespace ClawdIsland
                 Choice("查看会话",()=>Expand(false)),Choice("查看待办",()=>Expand(true)) };
             if (mailEnabled) options.Add(Choice("查看 Agent Mail",ExpandMail));
             options.Add(Choice("日报中心",()=>OpenPage(true)));
+            if (!panelSize.IsEmpty) options.Add(Choice("恢复面板自动大小",ResetPanelSize));
             options.Add(Choice("回到屏幕顶部",()=>desktop.Reset()));
             options.Add(Choice("退出灵动岛",Close));
             Popup(handle,options.ToArray());
@@ -264,7 +265,7 @@ namespace ClawdIsland
             var report=Row(Art.Icon("report",p.Secondary,16),Space(5),Text("日报",13,p.Secondary,true));
             report.Margin=new Thickness(8,5,8,5);
             var tools=Row(ButtonFor(report,"打开本机日报中心",()=>OpenPage(true)),Space(5),
-                Tool(wide?"small":"large",wide?"还原面板":"放大面板",()=>{ wide=!wide; Render(false); },p.Secondary,16));
+                SizeTool());
             FrameworkElement middle=null;
             if (focusId!=0)
             {
@@ -279,29 +280,41 @@ namespace ClawdIsland
             return footer;
         }
 
+        // Keep the controls visible as the panel shrinks. Only the content
+        // viewport should take the spare height or scroll.
+        static Grid StretchRows(FrameworkElement flexible,params FrameworkElement[] rows)
+        {
+            var grid=new Grid();
+            foreach (var row in rows)
+            {
+                if (row==null) continue;
+                Grid.SetRow(row,grid.RowDefinitions.Count);
+                grid.RowDefinitions.Add(new RowDefinition {
+                    Height=row==flexible ? new GridLength(1,GridUnitType.Star) : GridLength.Auto
+                });
+                grid.Children.Add(row);
+            }
+            return grid;
+        }
+
         FrameworkElement PanelContent(double width,double maxHeight)
         {
-            var panel=new StackPanel { Width=width-30, HorizontalAlignment=HorizontalAlignment.Center };
             var header=Header();
             header.Margin=new Thickness(0,10,0,10);
-            panel.Children.Add(header);
+            TextBlock alert=null;
             if (!String.IsNullOrEmpty(message))
             {
-                var alert=Text(message,12,palette.Amber,true);
+                alert=Text(message,12,palette.Amber,true);
                 alert.Margin=new Thickness(5,0,5,8);
                 alert.ToolTip=message;
-                panel.Children.Add(alert);
             }
-            if (showMail)
-            {
-                AddMailPanel(panel,maxHeight);
-                return panel;
-            }
-            if (originalItem!=null)
-            {
-                panel.Children.Add(OriginalPanel(maxHeight));
-                return panel;
-            }
+            var body=showMail ? MailPanel(maxHeight) : originalItem!=null ?
+                OriginalPanel(maxHeight) : ListPanel(width,maxHeight);
+            return StretchRows(body,header,alert,body);
+        }
+
+        FrameworkElement ListPanel(double width,double maxHeight)
+        {
             var rows=new StackPanel();
             if (!online || (showTodos ? state.Todos.Count==0 && state.Inbox.Count==0 : state.Sessions.Count==0))
                 rows.Children.Add(Empty());
@@ -321,11 +334,8 @@ namespace ClawdIsland
                 MaxHeight=Math.Max(65,Math.Min(wide?510:355,maxHeight-94-bottom.DesiredSize.Height)),
                 Focusable=false, PanningMode=PanningMode.VerticalOnly
             };
-            panel.Children.Add(scroll);
-            panel.Children.Add(new Border { Height=1,Background=palette.Line,Margin=new Thickness(0,12,0,0) });
-            panel.Children.Add(bottom);
-            panel.Children.Add(new Border { Height=13 });
-            return panel;
+            var line=new Border { Height=1,Background=palette.Line,Margin=new Thickness(0,12,0,0) };
+            return StretchRows(scroll,scroll,line,bottom,new Border { Height=13 });
         }
     }
 }

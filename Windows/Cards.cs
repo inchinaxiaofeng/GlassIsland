@@ -44,60 +44,74 @@ namespace ClawdIsland
             var p=palette;
             bool active=Active(s), done=s.Status=="DONE", waiting=Waiting(s), error=s.Status=="ERROR";
             Brush accent=waiting ? p.Amber : active ? p.Orange : done ? p.Green : error ? p.Red : p.Secondary;
-            var glyph=active ? Art.Wave(accent,false) : Art.Icon(waiting||error ? "alert" : done?"chat":"pause",accent,16,2.3);
-            var mark=Box(glyph,done?p.GreenTint:active||waiting||error?p.OrangeTint:p.GreyTint,14);
-            mark.Height=mark.Width=26;
-            mark.Margin=new Thickness(0,1,9,0);
-            mark.VerticalAlignment=VerticalAlignment.Top;
-
-            var name=s.Source=="codex" ? "Codex" : s.Source=="claude" ? "Claude Code" : "Antigravity";
-            if (s.IsCli) name+=" · CLI";
-            string project=(s.Workspace??"").TrimEnd('\\','/').Split('\\','/').Last();
-            if (project=="-") project="";
-            var projectText=Text(project,12.5,p.Project(project));
-            projectText.Margin=new Thickness(6,0,4,0);
+            var agent=AgentStyle.For(s.Source);
+            var name=agent.Name+(s.IsBackground ? " · BG" : s.IsCli ? " · CLI" : "");
+            string project=Session.ProjectLabel(s.Workspace);
+            var projectText=Text(project,12.5,p.Secondary);
+            projectText.Margin=new Thickness(8,0,4,0);
             var label=Text(Status(s),12,accent,true);
             var status=Row();
             if (s.Unread) status.Children.Add(new Border {
                 Width=6,Height=6,Background=p.Emphasis,CornerRadius=new CornerRadius(3),Margin=new Thickness(0,0,5,0)
             });
+            if (!active && !done)
+            {
+                status.Children.Add(Art.Icon(waiting||error ? "alert" : "pause",accent,14,2.3));
+                status.Children.Add(Space(3));
+            }
             status.Children.Add(label);
             status.Children.Add(Space(4));
             bool claude=s.Source=="claude" && s.ResumeCommand.Length>0;
             status.Children.Add(Art.Icon(s.IsCli ? "terminal" : "go",claude?p.Orange:p.Muted,s.IsCli ? 15 : 12,2.4));
+            status.Margin=new Thickness(7,2,0,0);
+            status.VerticalAlignment=VerticalAlignment.Top;
             var block=new StackPanel();
-            block.Children.Add(Columns(Text(name,12.5,p.Secondary,true),projectText,status));
-            var title=Text(s.Title,14,p.Ink,true);
+            // Lead with the session's purpose. Keep status and timing in
+            // separate auto-sized columns so long labels cannot push them out.
+            var title=Text(s.Title,14.5,p.Ink,true);
+            title.TextWrapping=TextWrapping.Wrap;
+            title.LineHeight=21;
+            title.MaxHeight=42;
+            block.Children.Add(Columns(null,title,status));
             var stamp=Text(active ? Elapsed(s.StartedAt) : Timestamp(s.UpdatedAt),11.5,p.Muted);
             if (active) runningClocks[stamp]=s.StartedAt;
             stamp.Margin=new Thickness(9,0,0,0);
-            var second=Columns(null,title,stamp);
-            second.Margin=new Thickness(0,3,0,0);
+            var second=Columns(Text(name,12.5,agent.Label(p.Dark),true),projectText,stamp);
+            second.Margin=new Thickness(0,2,0,0);
             block.Children.Add(second);
             if (!String.IsNullOrWhiteSpace(s.Preview))
             {
-                var preview=Text(s.Preview,12,p.Secondary);
-                preview.Margin=new Thickness(0,3,0,0);
+                var preview=Columns(Text("最近要求 · ",12,p.Muted),Text(s.Preview,12,p.Secondary),null);
+                preview.Margin=new Thickness(0,4,0,0);
                 block.Children.Add(preview);
             }
-            var contents=Columns(mark,block,null);
+            var contents=Columns(agent.Mark(),block,null);
             contents.Margin=new Thickness(10,9,11,10);
-            var border=Box(contents,Brushes.Transparent,14);
+            var border=Box(contents,agent.Wash,14);
             border.BorderThickness=new Thickness(1);
-            border.BorderBrush=s.Unread||waiting?p.Emphasis:p.Line;
-            string details=s.Title+(String.IsNullOrWhiteSpace(s.Preview)?"":"\n"+s.Preview);
-            if (claude) details+="\n单击切回原终端，已退出时可右键恢复会话";
+            border.BorderBrush=waiting ? p.Emphasis : s.Unread ? agent.UnreadRim : p.Line;
+            string details=(s.SummarizedTitle?"会话目标 · ":"")+s.Title+"\n"+name+
+                (project.Length>0?" · "+project:"")+
+                (String.IsNullOrWhiteSpace(s.Preview)?"":"\n最近要求 · "+s.Preview);
+            if (s.HasClaudeJob) details+="\n单击在新终端连接后台会话 · "+s.BackgroundJobId;
+            else if (claude || s.HasClientTerminal)
+                details+=s.Source=="codex" ? "\n单击切回原终端或打开对应的 Codex 对话，右键可恢复" :
+                    "\n单击切回原终端，已退出时可右键恢复会话";
+            else if (s.Source=="codex" && s.CanRestoreInTerminal) details+="\n单击打开 Codex 对话，右键可在终端恢复";
             else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);
+            AutomationProperties.SetName(button,Status(s)+(s.Unread?" · 未读":"")+" · "+details);
             button.Margin=new Thickness(0,0,0,7);
             button.ToolTip=new ToolTip { Content=new TextBlock {
                 Text=details,MaxWidth=380,TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface }};
             var options=new List<Tuple<string,Action>>();
-            if (claude && !String.IsNullOrEmpty(s.WorkspacePath))
+            if (s.HasClaudeJob) options.Add(Choice("连接后台会话",()=>OpenSession(s)));
+            else if ((claude || s.CanRestoreInTerminal) && !String.IsNullOrEmpty(s.WorkspacePath))
                 options.Add(Choice("打开终端，已退出时恢复会话",()=>OpenSession(s,true)));
             if (s.Unread) options.Add(Choice("标为已读",()=>Act(()=>hud.MarkReadAsync(s.Id))));
-            if (s.ResumeCommand.Length>0) options.Add(Choice("复制恢复命令",delegate {
-                try { Clipboard.SetText(s.ResumeCommand); Notice("已复制恢复命令"); }
+            string commandName=s.HasClaudeJob ? "连接命令" : "恢复命令";
+            if (s.ResumeCommand.Length>0) options.Add(Choice("复制"+commandName,delegate {
+                try { Clipboard.SetText(s.ResumeCommand); Notice("已复制"+commandName); }
                 catch (Exception) { Notice("剪贴板不可用"); }
             }));
             if (options.Count>0) Popup(button,options.ToArray());
@@ -247,23 +261,54 @@ namespace ClawdIsland
             }
             var block=new StackPanel();
             block.Children.Add(title);
-            block.Children.Add(meta);
-            var contents=Columns(mark,block,null);
-            contents.Margin=new Thickness(11,8,7,9);
-            var toggle=ButtonFor(contents,(t.Done?"恢复":"完成")+" · "+t.Title,
-                ()=>Act(()=>hud.ToggleAsync(t.Id)),Brushes.Transparent,13,p.GreyTint);
+            var linked=!String.IsNullOrEmpty(t.Url);
+            var options=new List<Tuple<string,Action>>();
+            var toggleLabel=(t.Done?"恢复":"完成")+" · "+t.Title;
+            Action toggle=()=>Act(()=>hud.ToggleAsync(t.Id));
+            FrameworkElement left=null;
+            Button body;
+            if (linked)
+            {
+                // The check circle and the link must be separate hit targets.
+                // Use the whole title area for the link, as on a pending card.
+                mark.Margin=new Thickness(11,8,10,8);
+                left=ButtonFor(mark,toggleLabel,toggle,Brushes.Transparent,12,p.GreyTint);
+                AutomationProperties.SetAutomationId(left,"todo-toggle");
+                title.TextWrapping=TextWrapping.Wrap;
+                title.LineHeight=21;
+                title.MaxHeight=42;
+                var link=Row(Art.Icon("plane",p.Blue,13,2.2),Space(4),
+                    Text("飞书原文",12,p.Blue,true),Space(2),Art.Icon("go",p.Blue,12,2.4));
+                link.Margin=new Thickness(6,3,0,0);
+                block.Children.Add(Columns(null,meta,link));
+                block.Margin=new Thickness(0,8,7,9);
+                body=ButtonFor(block,"定位飞书原消息 · "+t.Title,()=>JumpToTask(t,false),
+                    Brushes.Transparent,9,p.BlueTint);
+                AutomationProperties.SetAutomationId(body,"todo-feishu");
+                options.Add(Choice("定位到飞书原消息",()=>JumpToTask(t,false)));
+                options.Add(Choice("在浏览器中打开原文",()=>JumpToTask(t,true)));
+                options.Add(Choice("复制飞书原文链接",()=>CopyOriginalLink(t)));
+            }
+            else
+            {
+                block.Children.Add(meta);
+                var contents=Columns(mark,block,null);
+                contents.Margin=new Thickness(11,8,7,9);
+                body=ButtonFor(contents,toggleLabel,toggle,Brushes.Transparent,13,p.GreyTint);
+            }
             var focus=Tool("timer",focusId==t.Id?"结束专注":"开始 25 分钟专注",
                            ()=>FocusTask(t),focusId==t.Id?p.Orange:p.Secondary,17);
             focus.Margin=new Thickness(4,0,7,0);
-            var card=Box(Columns(null,toggle,t.Done?null:focus),p.Card,14);
+            var card=Box(Columns(left,body,t.Done?null:focus),p.Card,14);
             card.BorderBrush=focusId==t.Id?p.Emphasis:p.Line;
             card.BorderThickness=new Thickness(1);
             card.Margin=new Thickness(0,0,0,7);
-            Popup(card,Choice("删除待办…",delegate {
+            options.Add(Choice("删除待办…",delegate {
                 if (MessageBox.Show(this,"确定要删除这条待办吗？\n\n"+t.Title,"Clawd Island",
                     MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
                     Act(()=>hud.DeleteAsync(t.Id),()=>{ if(focusId==t.Id) focusId=0; });
             }));
+            Popup(card,options.ToArray());
             return card;
         }
 

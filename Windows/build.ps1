@@ -17,6 +17,9 @@ $refs = @('PresentationCore','PresentationFramework','WindowsBase','UIAutomation
 $refs += @('/r:System.Xaml.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
 $win = @('/target:winexe',"/win32icon:$PSScriptRoot\Island.ico","/win32manifest:$PSScriptRoot\app.manifest")
 $sources = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File).FullName
+$icons = foreach ($key in 'claude','codex','antigravity') {
+    "/resource:$PSScriptRoot\Assets\$key.png,Agents.$key.png"
+}
 $installer = @('/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:Microsoft.CSharp.dll',"/resource:$app,ClawdIsland.exe","$PSScriptRoot\Setup\Setup.cs")
 
 function Invoke-IslandCompiler([string[]]$Options) {
@@ -24,7 +27,7 @@ function Invoke-IslandCompiler([string[]]$Options) {
     if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed.' }
 }
 
-Invoke-IslandCompiler ($refs + $win + @('/main:ClawdIsland.Program',"/out:$app") + $sources)
+Invoke-IslandCompiler ($refs + $win + $icons + @('/main:ClawdIsland.Program',"/out:$app") + $sources)
 Invoke-IslandCompiler ($win + @("/out:$setup") + $installer)
 
 if ($Test) {
@@ -33,13 +36,13 @@ if ($Test) {
         $exe = Join-Path $out "$($name)Tests.exe"
         $parts = @("$PSScriptRoot\$unit.cs")
         if ($name -eq 'Hud') { $parts += "$PSScriptRoot\ClaudeTerminal.cs" }
-        if ($name -in 'Hud','ClaudeTerminal') { $parts += "$PSScriptRoot\ClaudeResume.cs" }
+        if ($name -in 'Hud','ClaudeTerminal') { $parts += @("$PSScriptRoot\ClaudeResume.cs","$PSScriptRoot\AgentTerminal.cs") }
         Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\Tests\$($name)Tests.cs") + $parts)
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "$name tests failed." }
     }
     $preview = Join-Path $out 'Preview.exe'
-    Invoke-IslandCompiler ($refs + @('/target:exe','/main:ClawdIsland.Island',"/out:$preview","$PSScriptRoot\Tests\Preview.cs") + $sources)
+    Invoke-IslandCompiler ($refs + $icons + @('/target:exe','/main:ClawdIsland.Island',"/out:$preview","$PSScriptRoot\Tests\Preview.cs") + $sources)
     & $preview (Join-Path $out 'previews')
     if ($LASTEXITCODE -ne 0) { throw 'Preview rendering failed.' }
 

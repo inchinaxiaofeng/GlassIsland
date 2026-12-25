@@ -1,8 +1,11 @@
-// Offline preview tool. Compile with the other source files and /main:ClawdIsland.Island.
+// Offline preview tool. Run build.ps1 -Test to include the client icon resources.
 // The test window is never shown, so it does not poll the HUD or create a tray icon.
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -41,6 +44,9 @@ namespace ClawdIsland
                 view.Capture(dir,mode+"-tasks");
                 view.editing=true;
                 view.Capture(dir,mode+"-editor");
+                view.CheckResize(dir,mode+"-editor-resized");
+                view.editing=view.showTodos=false;
+                view.CheckResize(dir,mode+"-sessions-resized");
             }
             data.Sessions[1]=new Session { Id="claude:00000000-0000-0000-0000-00000000000b",
                 Source="claude", IsCli=true, Status="WAITING_FOR_APPROVAL", Workspace="Design",
@@ -72,6 +78,7 @@ namespace ClawdIsland
                     Text="新版灵动岛已经可以试用了。麻烦今天 14:30 前核对一下验收清单，重点看看浅色和深色模式下的会话卡片。\n\n有问题就在这里反馈，谢谢！"
                 };
                 view.Capture(dir,mode+"-original");
+                view.CheckResize(dir,mode+"-original-resized");
                 view.ClearOriginal();
             }
             data.Inbox[0].Previous="确认验收清单";
@@ -89,7 +96,177 @@ namespace ClawdIsland
             view.Capture(dir,"empty-bar");
             view.expanded=true;
             view.Capture(dir,"empty");
+            view.CheckTitles(dir,now);
+            view.CheckAgents(dir,now);
+            view.CheckTodoSources(dir);
             view.hud.Dispose();
+        }
+
+        void CheckTodoSources(string dir)
+        {
+            mailEnabled=mailChecked=expanded=showTodos=true;
+            showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo {Id=1,Title="核对新版客户端的验收清单",Priority="P1",
+                Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=15"});
+            state.Todos.Add(new Todo {Id=2,Title="提交发布前的回归测试结果",Priority="P0",
+                Due="2026-12-28 12:00",Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=24"});
+            state.Todos.Add(new Todo {Id=3,Title="整理设计评审记录",Priority="P2",Due="16:30"});
+            state.Todos.Add(new Todo {Id=4,Title="确认桌面端联调时间",Priority="P1",Done=true,
+                Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=42"});
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-todo-sources");
+                foreach (var item in state.Todos) VerifyTodoTargets(item);
+            }
+            var first=state.Todos[0];
+            first.Title="核对桌面端发布清单，覆盖长标题、原文定位、时间显示及测试环境的验收条件";
+            first.Due="2026-12-28 12:00";
+            first.DueState="overdue";
+            VerifyTodoTargets(first);
+            Capture(dir,"long-todo-source");
+            var before=new Snapshot();
+            before.Todos.Add(new Todo {Id=1,Title="示例"});
+            var after=new Snapshot();
+            after.Todos.Add(new Todo {Id=1,Title="示例",Url=first.Url});
+            if (Same(before,after)) throw new Exception("A changed task link must refresh the UI");
+            Console.WriteLine("Passed Feishu todo navigation, completion and focus hit tests.");
+        }
+
+        void VerifyTodoTargets(Todo item)
+        {
+            var card=TodoCard(item);
+            card.Measure(new Size(340,Double.PositiveInfinity));
+            card.Arrange(new Rect(0,0,340,card.DesiredSize.Height));
+            card.UpdateLayout();
+            var children=VisualChildren(card).ToList();
+            var actions=children.OfType<Button>().ToList();
+            bool linked=!String.IsNullOrEmpty(item.Url);
+            if (actions.Count!=(linked?2:1)+(item.Done?0:1))
+                throw new Exception("Unexpected todo actions");
+            var toggle=actions[0];
+            var title=children.OfType<TextBlock>().Single(t=>t.Text==item.Title);
+            AssertTarget(card,toggle,new Point(21,card.ActualHeight/2));
+            AssertTarget(card,linked?actions[1]:toggle,title.TranslatePoint(new Point(8,8),card));
+            if (linked)
+            {
+                var link=children.OfType<TextBlock>().Single(t=>t.Text=="飞书原文");
+                if (AutomationProperties.GetAutomationId(actions[1])!="todo-feishu" || link.ActualWidth<44)
+                    throw new Exception("Missing task source link");
+                AssertTarget(card,actions[1],link.TranslatePoint(new Point(12,7),card));
+            }
+            if (!item.Done) AssertTarget(card,actions.Last(),new Point(316,card.ActualHeight/2));
+        }
+
+        void CheckAgents(string dir,double now)
+        {
+            mailEnabled=mailChecked=expanded=true;
+            mail=new MailSnapshot();
+            showTodos=showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo { Id=1,Title="核对发布说明",Priority="P1" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000a",
+                Source="claude",IsCli=true,Status="WAITING_FOR_APPROVAL",Workspace="Atlas",UpdatedAt=now-60,
+                Title="修复离线同步冲突",SummarizedTitle=true,Preview="保留本地修改，合并远端更新" });
+            state.Sessions.Add(new Session { Id="codex:00000000-0000-0000-0000-00000000000b",
+                Source="codex",Status="RUNNING",Workspace="Atlas",StartedAt=now-387,
+                Title="补齐断网重连测试",SummarizedTitle=true,Preview="验证重试时不会重复上传" });
+            state.Sessions.Add(new Session { Id="00000000-0000-0000-0000-00000000000c",
+                Source="antigravity",Status="DONE",Workspace="Atlas",UpdatedAt=now-940,
+                Title="优化同步进度提示",SummarizedTitle=true,Preview="对照设计稿调整进度条和提示文案" });
+
+            string[] names={"Claude Code · CLI","Codex","Antigravity"};
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-agents");
+                var worker=state.Sessions[0];
+                worker.BackgroundJobId="1234abcd";
+                VerifyAgent(worker,"Claude Code · BG");
+                Capture(dir,mode+"-background");
+                worker.BackgroundJobId=null;
+                for (int n=1;n<3;n++)
+                {
+                    string saved=state.Sessions[n].Status;
+                    state.Sessions[n].Status="BG_WAIT";
+                    VerifyAgent(state.Sessions[n],names[n]+" · BG");
+                    state.Sessions[n].Status=saved;
+                }
+                var colors=new HashSet<Color>();
+                var icons=new HashSet<BitmapSource>();
+                for (int i=0;i<names.Length;i++)
+                {
+                    var session=state.Sessions[i];
+                    string original=session.Status;
+                    var identity=VerifyAgent(session,names[i]);
+                    if (!colors.Add(identity.Item1) || !icons.Add(identity.Item2))
+                        throw new Exception("Duplicate agent color or icon for "+names[i]);
+                    session.Status=Active(session)?"DONE":"RUNNING";
+                    if (!identity.Equals(VerifyAgent(session,names[i])))
+                        throw new Exception("Agent identity changed with status for "+names[i]);
+                    session.Status=original;
+                }
+            }
+            Console.WriteLine("Passed light and dark agent marks, label colors, status changes and session click targets.");
+        }
+
+        static IEnumerable<DependencyObject> VisualChildren(DependencyObject root)
+        {
+            for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            {
+                var child=VisualTreeHelper.GetChild(root,i);
+                yield return child;
+                foreach (var nested in VisualChildren(child)) yield return nested;
+            }
+        }
+
+        Tuple<Color,BitmapSource> VerifyAgent(Session session,string name)
+        {
+            var card=SessionCard(session);
+            card.Measure(new Size(340,Double.PositiveInfinity));
+            card.Arrange(new Rect(0,0,340,card.DesiredSize.Height));
+            card.UpdateLayout();
+            var children=VisualChildren(card).ToList();
+            var mark=children.OfType<Border>().Single(b=>AutomationProperties.GetAutomationId(b)=="agent-"+session.Source);
+            var label=children.OfType<TextBlock>().Single(t=>t.Text==name);
+            var image=mark.Child as Image;
+            var icon=image==null ? null : image.Source as BitmapSource;
+            if (icon==null || !icon.IsFrozen || icon.PixelWidth<64 || mark.ActualWidth<=0 || mark.ActualHeight<=0 ||
+                mark.TranslatePoint(new Point(mark.ActualWidth,0),card).X>label.TranslatePoint(new Point(),card).X ||
+                !children.OfType<TextBlock>().Any(t=>t.Text==Status(session)))
+                throw new Exception("Missing left agent mark or session status for "+name);
+            var centre=new Point(mark.ActualWidth/2,mark.ActualHeight/2);
+            AssertTarget(card,(Button)card,mark.TranslatePoint(centre,card));
+            return Tuple.Create(((SolidColorBrush)label.Foreground).Color,icon);
+        }
+
+        void CheckTitles(string dir,double now)
+        {
+            mailEnabled=mailChecked=expanded=true;
+            mail=new MailSnapshot();
+            showTodos=showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo { Id=1,Title="核对发布说明",Priority="P1" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000a",
+                Source="claude",IsCli=true,Status="RUNNING",Workspace="Atlas",StartedAt=now-684,
+                Title="排查离线同步失败",SummarizedTitle=true,Preview="检查断网重连后未上传的记录" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000b",
+                Source="claude",IsCli=true,Status="RUNNING",Workspace="Atlas",StartedAt=now-12,
+                Title="更新架构设计文档",SummarizedTitle=true,Preview="先补充接口说明，保留原架构图" });
+            state.Sessions.Add(new Session { Id="codex:00000000-0000-0000-0000-00000000000c",
+                Source="codex",Status="DONE",Unread=true,Workspace="Clawd Studio",UpdatedAt=now-940,
+                Title="适配 Windows 灵动岛",SummarizedTitle=true,Preview="支持点击会话切回对应终端" });
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-titles");
+            }
+            state.Sessions[0].Title="改进 Windows 客户端离线同步重试与合并逻辑，覆盖断网重连和冲突恢复";
+            state.Sessions[0].Workspace="Demo Studio / Releases / 文档同步工具测试与验收窗口和边界检查";
+            state.Sessions[0].Preview="使用相同的测试样本检查同步、冲突合并和日志记录是否正常";
+            state.Sessions[0].Status="WAITING_FOR_APPROVAL";
+            Capture(dir,"long-title");
         }
 
         void CheckMail(string dir)
@@ -129,6 +306,7 @@ namespace ClawdIsland
                 mailView=MailView.All;
                 var list=PreviewFrame();
                 Capture(dir,mode+"-mail",list);
+                CheckResize(dir,mode+"-mail-resized");
                 mailSelection=incoming;
                 conversation=new System.Collections.Generic.List<MailItem>{ sent,response,incoming };
                 var thread=PreviewFrame();
@@ -174,13 +352,52 @@ namespace ClawdIsland
             if (buttons!=3) throw new Exception("Missing preview, ignore or accept control");
         }
 
-        static void AssertTarget(Border card,Button expected,Point at)
+        static void AssertTarget(FrameworkElement card,Button expected,Point at)
         {
             var hit=VisualTreeHelper.HitTest(card,at);
             var element=hit==null ? null : hit.VisualHit;
             while (element!=null && !(element is Button))
                 element=VisualTreeHelper.GetParent(element);
-            if (element!=expected) throw new Exception("Wrong inbox click target at "+at);
+            if (element!=expected) throw new Exception("Wrong card click target at "+at);
+        }
+
+        void CheckResize(string dir,string name)
+        {
+            var small=new Size(Desktop.MinPanelWidth,Desktop.MinPanelHeight);
+            var large=new Size(622,590);
+            double previous=0;
+            foreach (Size size in new[]{small,large})
+            {
+                panelSize=size;
+                var frame=PreviewFrame();
+                Capture(dir,name+(size==small?"-small":"-large"),frame);
+                if (frame.ActualWidth!=size.Width+20 || frame.ActualHeight!=size.Height+20 ||
+                    surface.Children.OfType<System.Windows.Controls.Primitives.Thumb>().Count()!=8 ||
+                    scroll==null || scroll.ActualHeight<20 || scroll.ActualHeight<=previous ||
+                    scroll.ActualWidth<size.Width-34 || scroll.TranslatePoint(new Point(),frame).Y+scroll.ActualHeight>frame.ActualHeight-36)
+                    throw new Exception("Panel viewport did not resize "+name+" "+size+" scroll "+scroll.RenderSize);
+                previous=scroll.ActualHeight;
+                foreach (double x in new[]{2,size.Width/2,size.Width-2})
+                foreach (double y in new[]{2,size.Height/2,size.Height-2})
+                {
+                    if (x==size.Width/2 && y==size.Height/2) continue;
+                    // The preview tree is not attached to an HWND, so use the
+                    // same visual hit test as the session card checks.
+                    var result=VisualTreeHelper.HitTest(surface,new Point(x,y));
+                    DependencyObject hit=result==null ? null : result.VisualHit;
+                    while (hit!=null && !(hit is System.Windows.Controls.Primitives.Thumb))
+                        hit=VisualTreeHelper.GetParent(hit);
+                    if (hit==null) throw new Exception("Missing edge target "+x+" "+y);
+                }
+            }
+            expanded=false;
+            var compact=PreviewFrame();
+            if (compact.Height!=58 || surface.Children.OfType<System.Windows.Controls.Primitives.Thumb>().Any())
+                throw new Exception("Manual size or grips leaked into capsule");
+            expanded=true;
+            if (PreviewFrame().Width!=large.Width+20) throw new Exception("Reopening lost the manual size");
+            ResetPanelSize();
+            if (!panelSize.IsEmpty || Width!=410) throw new Exception("Default width not restored");
         }
 
         void Capture(string dir,string name)

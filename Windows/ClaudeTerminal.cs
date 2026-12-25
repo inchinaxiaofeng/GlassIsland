@@ -49,11 +49,13 @@ namespace ClawdIsland
             public string procStart { get; set; }
             public string kind { get; set; }
             public string entrypoint { get; set; }
+            public string jobId { get; set; }
+            public string cwd { get; set; }
         }
 
         internal sealed class Target
         {
-            internal Record Session;
+            internal Func<bool> Current;
             internal IntPtr Window;
             internal int HostPid;
             internal bool Tabbed;
@@ -72,17 +74,17 @@ namespace ClawdIsland
                 row.procStart==fileTime.ToString(CultureInfo.InvariantCulture);
         }
 
-        static string SessionsFolder()
+        static string ConfigFolder()
         {
             var root=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             if (String.IsNullOrWhiteSpace(root))
                 root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".claude");
-            return Path.Combine(root,"sessions");
+            return root;
         }
 
         static Record Read(Process process)
         {
-            var file=new FileInfo(Path.Combine(SessionsFolder(),process.Id+".json"));
+            var file=new FileInfo(Path.Combine(ConfigFolder(),"sessions",process.Id+".json"));
             if (!file.Exists || file.Length>256*1024 || (file.Attributes&FileAttributes.ReparsePoint)!=0) return null;
             var row=new JavaScriptSerializer().Deserialize<Record>(File.ReadAllText(file.FullName));
             return Matches(row,process.Id,process.StartTime.ToFileTimeUtc()) ? row : null;
@@ -90,7 +92,7 @@ namespace ClawdIsland
 
         // Use a live process list rather than following stale records from old
         // sessions. A matching PID alone isn't enough after Windows reuses it.
-        internal static List<Record> Lookup(string id,out bool uncertain)
+        static List<Record> Scan(out bool uncertain)
         {
             var found=new List<Record>();
             uncertain=false;
@@ -104,11 +106,61 @@ namespace ClawdIsland
                     if (process.SessionId!=desktop) continue;
                     var row=Read(process);
                     if (row==null) { uncertain=true; continue; }
-                    if (String.Equals(row.sessionId,id,StringComparison.OrdinalIgnoreCase)) found.Add(row);
+                    found.Add(row);
                 }
                 catch (Exception) { uncertain=true; }
             }
             return found;
+        }
+
+        // The short job ID is assigned by Claude Code, never derived from the
+        // conversation UUID or accepted from the web HUD. Confirm the mapping
+        // even for completed jobs: a live worker can be idle after its turn.
+        sealed class JobState
+        {
+            public string sessionId { get; set; }
+        }
+
+        internal static bool VerifiedJob(Record row,string root)
+        {
+            if (row.kind!="bg" || row.entrypoint!="cli" || !Valid(row.sessionId) ||
+                !ClaudeResume.ValidJobId(row.jobId)) return false;
+            try
+            {
+                string folder=ClaudeResume.LocalFolder(Path.Combine(root,"jobs",row.jobId));
+                if (folder==null) return false;
+                var file=new FileInfo(Path.Combine(folder,"state.json"));
+                if (!file.Exists || file.Length>256*1024 || (file.Attributes&FileAttributes.ReparsePoint)!=0) return false;
+                var state=new JavaScriptSerializer().Deserialize<JobState>(File.ReadAllText(file.FullName));
+                return state!=null && String.Equals(state.sessionId,row.sessionId,StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal static Dictionary<string,string> BackgroundJobs()
+        {
+            // One process snapshot for all cards. A badge is never used as
+            // authority to attach: clicks always perform a fresh lookup.
+            bool uncertain;
+            var jobs=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var group in Scan(out uncertain).GroupBy(r=>r.sessionId,StringComparer.OrdinalIgnoreCase))
+            {
+                var row=group.First();
+                if (group.Count()==1 && VerifiedJob(row,ConfigFolder())) jobs.Add(row.sessionId,row.jobId);
+            }
+            return jobs;
+        }
+
+        static bool Attach(Record session)
+        {
+            using (var process=Process.GetProcessById(session.pid))
+            {
+                if (!String.Equals(process.ProcessName,"claude",StringComparison.OrdinalIgnoreCase)) return false;
+                var live=Read(process);
+                return live!=null && live.procStart==session.procStart && live.sessionId==session.sessionId &&
+                    live.jobId==session.jobId && VerifiedJob(live,ConfigFolder()) && !process.HasExited &&
+                    ClaudeResume.Attach(live.jobId,live.cwd);
+            }
         }
 
         static bool Current(Record session)
@@ -129,7 +181,7 @@ namespace ClawdIsland
             return name.ToString();
         }
 
-        internal static Target Locate(Record session)
+        static Target Locate(int pidToAttach,Func<bool> current)
         {
             var title=new StringBuilder(4096);
             IntPtr console;
@@ -137,7 +189,7 @@ namespace ClawdIsland
             {
                 // GUI process normally has no console. Never detach an existing
                 // one. Attachment lasts only for the two metadata queries.
-                if (!Current(session) || !AttachConsole(session.pid)) return null;
+                if (!current() || !AttachConsole(pidToAttach)) return null;
                 try
                 {
                     console=GetConsoleWindow();
@@ -159,7 +211,7 @@ namespace ClawdIsland
                 if (wt ? exe!="windowsterminal" && exe!="windowsterminalpreview" :
                     exe!="conhost" && exe!="openconsole") return null;
             }
-            return new Target {Session=session,HostPid=pid,Window=host,Tabbed=wt,Title=title.ToString()};
+            return new Target {Current=current,HostPid=pid,Window=host,Tabbed=wt,Title=title.ToString()};
         }
 
         // Never use the active window, a project substring or a tab index
@@ -187,7 +239,13 @@ namespace ClawdIsland
         {
             int pid;
             return GetWindowThreadProcessId(target.Window,out pid)!=0 && pid==target.HostPid &&
-                IsWindowVisible(target.Window) && Current(target.Session);
+                IsWindowVisible(target.Window) && target.Current();
+        }
+
+        internal static string FocusTerminal(int pid,Func<bool> current,Stopwatch elapsed)
+        {
+            var target=Locate(pid,current);
+            return target==null ? null : Activate(target,elapsed);
         }
 
         static string Activate(Target target,Stopwatch elapsed)
@@ -216,16 +274,21 @@ namespace ClawdIsland
         }
 
         internal static string Open(string id,string cwd,bool resume,List<Record> matches,bool uncertain,
-            Func<Record,string> focus,Func<string,string,bool> start)
+            Func<Record,string> focus,Func<string,string,bool> start,Func<Record,bool> attach)
         {
             if (!Valid(id)) return Unknown;
             if (matches.Count>1) return Ambiguous;
             if (matches.Count==1)
             {
                 var row=matches[0];
-                if (!String.Equals(row.sessionId,id,StringComparison.OrdinalIgnoreCase) ||
-                    row.kind!="interactive" || row.entrypoint!="cli") return Unknown;
-                return focus(row);
+                if (!String.Equals(row.sessionId,id,StringComparison.OrdinalIgnoreCase) || row.entrypoint!="cli")
+                    return Unknown;
+                if (row.kind=="bg")
+                {
+                    if (!ClaudeResume.ValidJobId(row.jobId)) return "后台任务编号无效，请在 Claude Code 中查看";
+                    return attach(row) ? "已启动连接，请在终端确认后台会话" : "无法连接后台会话，请用 claude agents 查看";
+                }
+                return row.kind=="interactive" ? focus(row) : Unknown;
             }
             if (uncertain) return Unknown;
             if (!resume) return Missing;
@@ -244,10 +307,11 @@ namespace ClawdIsland
                 try
                 {
                     bool uncertain;
-                    var matches=Lookup(id,out uncertain);
+                    var matches=Scan(out uncertain).Where(r=>
+                        String.Equals(r.sessionId,id,StringComparison.OrdinalIgnoreCase)).ToList();
                     if (elapsed.ElapsedMilliseconds>2500) return Unknown;
                     return Open(id,cwd,resume,matches,uncertain,
-                        row=>Activate(Locate(row),elapsed),ClaudeResume.Start);
+                        row=>FocusTerminal(row.pid,()=>Current(row),elapsed) ?? Unknown,ClaudeResume.Start,Attach);
                 }
                 catch (Exception) { return Unknown; }
             });

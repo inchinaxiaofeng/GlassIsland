@@ -37,7 +37,7 @@ namespace ClawdIsland
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
 
-        static string LocalFolder(string path)
+        internal static string LocalFolder(string path)
         {
             if (String.IsNullOrEmpty(path) || path.Length<3 || path[1]!=':' ||
                 !((path[0]>='A' && path[0]<='Z') || (path[0]>='a' && path[0]<='z')) ||
@@ -63,7 +63,7 @@ namespace ClawdIsland
             if (String.IsNullOrEmpty(folder)) return null;
             var directory=LocalFolder(Path.Combine(folder,Path.GetDirectoryName(relative)));
             if (directory==null) return null;
-            var file=new FileInfo(Path.Combine(directory,"claude.exe"));
+            var file=new FileInfo(Path.Combine(directory,Path.GetFileName(relative)));
             return file.Exists && (file.Attributes&FileAttributes.ReparsePoint)==0 ? file.FullName : null;
         }
 
@@ -72,20 +72,25 @@ namespace ClawdIsland
             public string Exe,Command,Directory;
         }
 
-        // Tests supply isolated profile roots. The launch path always uses the
-        // OS profile folders and only the exact Claude Code install locations.
-        internal static Launch Prepare(string id,string cwd,string profile,string appData)
+        internal static bool ValidJobId(string id)
         {
-            Guid parsed;
-            if (id==null || id.Length!=36 || !Guid.TryParseExact(id,"D",out parsed) ||
-                !String.Equals(id,parsed.ToString("D"),StringComparison.OrdinalIgnoreCase)) return null;
+            if (id==null || id.Length!=8) return false;
+            foreach (char c in id)
+                if (!(c>='0' && c<='9' || c>='a' && c<='f')) return false;
+            return true;
+        }
+
+        // Accept only a local project, a fixed installation layout and the
+        // validated identifier. Never ask the shell to parse a UI string.
+        static Launch Build(string cwd,Func<string> binary,string arguments)
+        {
             try
             {
-                var directory=LocalFolder(cwd);
+                string directory=LocalFolder(cwd);
                 if (directory==null) return null;
-                var exe=Binary(profile,@".local\bin\claude.exe") ?? Binary(appData,Package);
+                string exe=binary();
                 if (exe==null) return null;
-                return new Launch { Exe=exe,Directory=directory,Command="\""+exe+"\" --resume "+parsed.ToString("D") };
+                return new Launch { Exe=exe, Directory=directory, Command="\""+exe+"\" "+arguments };
             }
             catch (ArgumentException) { return null; }
             catch (IOException) { return null; }
@@ -94,10 +99,50 @@ namespace ClawdIsland
             catch (System.Security.SecurityException) { return null; }
         }
 
+        static string Canonical(string id)
+        {
+            Guid parsed;
+            if (id==null || id.Length!=36 || !Guid.TryParseExact(id,"D",out parsed) || parsed==Guid.Empty) return null;
+            string canonical=parsed.ToString("D");
+            return String.Equals(id,canonical,StringComparison.OrdinalIgnoreCase) ? canonical : null;
+        }
+
+        internal static Launch Prepare(string id,string cwd,string profile,string appData,bool attach=false)
+        {
+            string key=attach ? (ValidJobId(id) ? id : null) : Canonical(id);
+            if (key==null) return null;
+            return Build(cwd,()=>Binary(profile,@".local\bin\claude.exe") ?? Binary(appData,Package),
+                (attach ? "attach " : "--resume ")+key);
+        }
+
+        internal static Launch PrepareClient(string source,string id,string cwd,string appData,string codexRoot)
+        {
+            string key=Canonical(id);
+            if (key==null) return null;
+            if (source=="codex") return Build(cwd,()=>Binary(codexRoot,@"app\resources\codex.exe"),"resume "+key);
+            if (source=="antigravity") return Build(cwd,()=>Binary(appData,@"agy\bin\agy.exe"),"--conversation "+key);
+            return null;
+        }
+
         internal static bool Start(string id,string cwd)
         {
+            return Run(id,cwd,false);
+        }
+
+        internal static bool Attach(string jobId,string cwd)
+        {
+            return Run(jobId,cwd,true);
+        }
+
+        static bool Run(string id,string cwd,bool attach)
+        {
             var launch=Prepare(id,cwd,Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),attach);
+            return Run(launch);
+        }
+
+        internal static bool Run(Launch launch)
+        {
             if (launch==null) return false;
             var startup=new StartupInfo { Size=Marshal.SizeOf(typeof(StartupInfo)) };
             ProcessInfo handles;

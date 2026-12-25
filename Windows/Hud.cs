@@ -31,14 +31,41 @@ namespace ClawdIsland
         public string Id { get; set; }
         public string Title { get; set; }
         public string Preview { get; set; }
+        public bool SummarizedTitle { get; set; }
         public string Workspace { get; set; }
         public string WorkspacePath { get; set; }
         public string Source { get; set; }
         public string Status { get; set; }
         public bool Unread { get; set; }
         public bool IsCli { get; set; }
+        internal string BackgroundJobId { get; set; }
+        internal bool HasClaudeJob
+        {
+            get { return Source=="claude" && ConversationId.Length>0 && ClaudeResume.ValidJobId(BackgroundJobId); }
+        }
+        internal bool IsBackground { get { return HasClaudeJob || Status=="BG_WAIT"; } }
+        internal bool CanRestoreInTerminal
+        {
+            get { return HasClientTerminal || (Source=="codex" && ConversationId.Length>0); }
+        }
+        internal bool HasClientTerminal
+        {
+            get { return IsCli && (Source=="codex" || Source=="antigravity") && ConversationId.Length>0; }
+        }
         public double UpdatedAt { get; set; }
         public double StartedAt { get; set; }
+
+        // Keep the full workspace for activation. The display label should not
+        // be the generated URL slug of a projectless desktop thread.
+        internal static string ProjectLabel(string workspace)
+        {
+            if (String.IsNullOrWhiteSpace(workspace) || workspace.Contains("://")) return "";
+            var parts=(workspace ?? "").Trim().TrimEnd('\\','/').Split('\\','/');
+            var label=parts[parts.Length-1].Trim();
+            if (label=="-" || label=="." || label==".." ||
+                Regex.IsMatch(label,@"^(?:https?[-_](?:github|gitlab|www)[-_]|[a-z]:$)",RegexOptions.IgnoreCase)) return "";
+            return label;
+        }
 
         // Never open a link or copy shell text supplied by a session payload.
         internal string ConversationId
@@ -46,10 +73,10 @@ namespace ClawdIsland
             get
             {
                 var raw = Id ?? "";
-                if ((Source == "codex" || Source == "claude") && raw.StartsWith(Source + ":", StringComparison.Ordinal))
+                if ((Source == "codex" || Source == "claude" || Source == "antigravity") && raw.StartsWith(Source + ":", StringComparison.Ordinal))
                     raw = raw.Substring(Source.Length + 1);
                 Guid id;
-                return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) ? id.ToString("D") : "";
+                return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) && id!=Guid.Empty ? id.ToString("D") : "";
             }
         }
 
@@ -60,13 +87,14 @@ namespace ClawdIsland
                 var id = ConversationId;
                 if (id.Length == 0) return "";
                 if (Source == "codex") return "codex resume " + id;
+                if (HasClaudeJob) return "claude attach " + BackgroundJobId;
                 if (Source == "claude") return "claude --resume " + id;
                 return Source == "antigravity" ? "agy --conversation " + id : "";
             }
         }
     }
 
-    public sealed class Todo
+    public sealed class Todo : FeishuSource
     {
         public int Id { get; set; }
         public string Title { get; set; }
@@ -77,7 +105,21 @@ namespace ClawdIsland
         public bool Daily { get; set; }
     }
 
-    public sealed class InboxItem
+    public sealed class InboxItem : FeishuSource
+    {
+        public string Source { get; set; }
+        public string Version { get; set; }
+        public string Title { get; set; }
+        public string Level { get; set; }
+        public string Project { get; set; }
+        public string Note { get; set; }
+        public string Due { get; set; }
+        public string Previous { get; set; }
+    }
+
+    // Suggestions and accepted tasks share only the optional navigation link.
+    // Reviewing or fetching a preview still requires an InboxItem and its version.
+    public abstract class FeishuSource
     {
         // Match the two canonical Feishu URLs emitted by inbox/desk.py. Check
         // the raw string, before any URI or shell normalization can occur.
@@ -87,14 +129,6 @@ namespace ClawdIsland
             @"&openchatid=\1&openthreadid=\2&thread_position=[0-9]+)\z", RegexOptions.CultureInvariant);
         string url = "";
 
-        public string Source { get; set; }
-        public string Version { get; set; }
-        public string Title { get; set; }
-        public string Level { get; set; }
-        public string Project { get; set; }
-        public string Note { get; set; }
-        public string Due { get; set; }
-        public string Previous { get; set; }
         public string Url
         {
             get { return url; }
@@ -142,16 +176,24 @@ namespace ClawdIsland
         readonly Func<string, bool> open;
         readonly Func<string,string,bool,Task<string>> focusClaude;
         readonly Func<string> readKey;
+        readonly Func<string,string,string,bool,Task<string>> focusClient;
+        readonly Func<Dictionary<string,string>> backgroundJobs;
+        Dictionary<string,string> jobs;
+        DateTime nextScan;
 
         public Hud() : this(new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false
-        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync) { }
+        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync, ClaudeTerminal.BackgroundJobs, AgentTerminal.OpenAsync) { }
 
         internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null,
-                     Func<string,string,bool,Task<string>> claude = null)
+                     Func<string,string,bool,Task<string>> claude = null,
+                     Func<Dictionary<string,string>> listJobs = null,
+                     Func<string,string,string,bool,Task<string>> terminal = null)
         {
             open = openThread;
             focusClaude = claude;
+            backgroundJobs = listJobs;
+            focusClient = terminal;
             readKey = inboxKey;
             client = new HttpClient(handler) {
                 BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
@@ -194,6 +236,7 @@ namespace ClawdIsland
             public string workspace { get; set; }
             public string workspacePath { get; set; }
             public string conversationTitle { get; set; }
+            public bool? summarizedTitle { get; set; }
             public string task { get; set; }
             public string requestPreview { get; set; }
             public string lastEvent { get; set; }
@@ -202,36 +245,54 @@ namespace ClawdIsland
             public double updatedAt { get; set; }
             public double statusSince { get; set; }
 
+            // Also protect old HUDs whose last request was replaced by a task
+            // completion event or whose default title was an attachment/URL.
+            static readonly Regex Metadata = new Regex(
+                @"</?(?:task-notification|task-id|tool-use-id|system-reminder|local-command-\w+|command-\w+|image|hook_event|" +
+                @"send_user_message_question_reply|environment_context|instructions|teammate-message|user-prompt-submit-hook)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            static readonly Regex Link = new Regex(
+                @"(?:https?|file|ftp|vscode|codex)://[^\s，。！？；（）<>]+|www\.[^\s，。！？；（）<>]+",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
             static string Clean(string value)
             {
                 var text = (value ?? "").Trim();
-                // Short request previews can end in the middle of a structured
-                // client reply. Don't show its internal IDs or JSON in the UI.
-                if (text.StartsWith("<send_user_message_question_reply>", StringComparison.Ordinal)
-                    || text.StartsWith("<environment_context>", StringComparison.Ordinal)
-                    || text.StartsWith("<INSTRUCTIONS>", StringComparison.Ordinal)) return "";
-                if (text.StartsWith("# Files mentioned by the user:", StringComparison.Ordinal))
+                if (text.StartsWith("# Files mentioned by the user:", StringComparison.Ordinal)
+                    || text.StartsWith("# AGENTS.md instructions", StringComparison.Ordinal))
                 {
                     var match = Regex.Match(text, @"## My request(?: for Codex)?:");
                     if (!match.Success) return "";
                     text = text.Substring(match.Index + match.Length);
                 }
-                var image = text.IndexOf("<image name=", StringComparison.Ordinal);
-                if (image >= 0) text = text.Substring(0, image);
+                var internalText = Metadata.Match(text);
+                if (internalText.Success) text = text.Substring(0, internalText.Index);
+                if (Link.IsMatch(text))
+                    text = Link.Replace(text," ").Trim(' ', '\t', '\r', '\n', '[', ']', '(', ')', '<', '>', '，', '。', '…');
                 text = Regex.Replace(text.Trim(), @"\s+", " ");
+                if (Regex.IsMatch(text, @"^(?:[a-zA-Z]:[/\\]|[/\\]{2}|(?:~|\.{1,2})?/[^/\s]+/|https?[-_]github[-_]|# Environment|# AGENTS\.md)",RegexOptions.IgnoreCase))
+                    return "";
                 return text == "等待新任务" ? "" : text;
             }
 
             public Session ToSession()
             {
                 var name = Clean(conversationTitle);
+                var summarized = summarizedTitle == true && name.Length > 0;
                 var preview = Clean(requestPreview ?? task);
+                if (Regex.IsMatch(preview,@"^(?:继续[吧]?|可以[了]?|好的?|收到|加一下|推上去|ok(?:ay)?|continue|keep going)[！!。.]*$",RegexOptions.IgnoreCase))
+                    preview="";
                 if (name.Length == 0) name = preview;
-                if (name.Length == 0) name = "会话 " + id.Substring(Math.Max(0, id.Length - 8));
+                if (name.Length == 0)
+                {
+                    var project=Session.ProjectLabel(workspace ?? workspacePath);
+                    var suffix=id.Substring(Math.Max(id.LastIndexOf(':')+1,id.Length-8));
+                    name=(project.Length>0 ? project+" · " : "会话 ")+suffix;
+                }
                 var client = source ?? (id.StartsWith("codex:", StringComparison.Ordinal) ? "codex" :
                                         id.StartsWith("claude:", StringComparison.Ordinal) ? "claude" : "antigravity");
                 return new Session {
-                    Id = id, Title = name, Preview = preview == name ? "" : preview,
+                    Id = id, Title = name, Preview = preview == name ? "" : preview, SummarizedTitle = summarized,
                     Workspace = workspace ?? workspacePath ?? "", WorkspacePath = workspacePath ?? "",
                     Source = client,
                     Status = lastEvent == "PermissionRequest" ? "WAITING_FOR_APPROVAL" : status,
@@ -248,6 +309,7 @@ namespace ClawdIsland
             public string priority { get; set; }
             public string due_time { get; set; }
             public string inbox_due { get; set; }
+            public object inbox_url { get; set; }
             public string due_state { get; set; }
             public string status { get; set; }
             public int is_daily { get; set; }
@@ -266,6 +328,24 @@ namespace ClawdIsland
             public object url { get; set; }
         }
 
+        void LabelBackgroundSessions(List<Session> sessions)
+        {
+            if (backgroundJobs==null || !sessions.Exists(s=>s.Source=="claude")) return;
+            if (DateTime.UtcNow>=nextScan)
+            {
+                try { jobs=backgroundJobs(); }
+                catch (Exception) { jobs=null; } // Metadata must not take the HUD offline.
+                nextScan=DateTime.UtcNow.AddSeconds(3);
+            }
+            if (jobs==null || jobs.Count==0) return;
+            foreach (var session in sessions)
+            {
+                string job;
+                if (session.Source=="claude" && jobs.TryGetValue(session.ConversationId,out job))
+                    session.BackgroundJobId=job;
+            }
+        }
+
         public async Task<Snapshot> ReadAsync()
         {
             var text = await client.GetStringAsync("state").ConfigureAwait(false);
@@ -276,12 +356,13 @@ namespace ClawdIsland
             foreach (var row in state.sessions)
                 if (row != null && !String.IsNullOrEmpty(row.id) && !String.IsNullOrEmpty(row.status))
                     snapshot.Sessions.Add(row.ToSession());
+            LabelBackgroundSessions(snapshot.Sessions);
             foreach (var row in state.todos)
                 if (row != null && row.id > 0)
                     snapshot.Todos.Add(new Todo {
                         Id = row.id, Title = row.title ?? "", Priority = row.priority ?? "P1",
                         Due = String.IsNullOrWhiteSpace(row.inbox_due) ? row.due_time ?? "" : row.inbox_due,
-                        DueState = row.due_state ?? "",
+                        DueState = row.due_state ?? "", Url = row.inbox_url as string,
                         Done = row.status == "done", Daily = row.is_daily != 0
                     });
             // Older HUDs have no inbox. Never offer a mutation without both
@@ -387,6 +468,19 @@ namespace ClawdIsland
                 var status = await focusClaude(id, session.WorkspacePath, resume).ConfigureAwait(false);
                 if (status == "" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
                 return status;
+            }
+            if ((session.HasClientTerminal || (resume && session.CanRestoreInTerminal)) && focusClient!=null)
+            {
+                var status=await focusClient(session.Source,id,session.WorkspacePath,resume).ConfigureAwait(false);
+                if (status!=null)
+                {
+                    if (status=="" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                    return status;
+                }
+                if (session.Source!="codex" || !open("codex://threads/"+id))
+                    return "无法打开原会话，请右键复制恢复命令";
+                // The desktop link was accepted, but the CLI session was not focused.
+                return "";
             }
             if (session.IsCli || session.Source == "claude")
                 return session.ResumeCommand.Length > 0 ? "命令行会话，请右键复制恢复命令" : "请切换到原终端";

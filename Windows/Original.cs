@@ -47,7 +47,19 @@ namespace ClawdIsland
             else Notice(web ? "无法打开浏览器，可复制链接重试" : "未能启动飞书，请用浏览器打开");
         }
 
-        void CopyOriginalLink(InboxItem item)
+        void JumpToTask(Todo task, bool web)
+        {
+            if (!state.Todos.Any(t=>t.Id==task.Id && t.Url==task.Url) || String.IsNullOrEmpty(task.Url))
+            {
+                Notice("待办来源已变化，请重新选择");
+                return;
+            }
+            // An accepted item is no longer eligible for the inbox preview API.
+            if ((!web && task.OpenOriginal(false)) || task.OpenOriginal(true)) Collapse();
+            else Notice("无法打开飞书原文，可右键复制链接");
+        }
+
+        void CopyOriginalLink(FeishuSource item)
         {
             if (String.IsNullOrEmpty(item.Url)) return;
             try { Clipboard.SetText(item.Url); Notice("已复制飞书原文链接"); }
@@ -81,7 +93,6 @@ namespace ClawdIsland
         {
             var item=originalItem;
             var p=palette;
-            var panel=new StackPanel();
             var backText=Row(Art.Icon("back",p.Blue,14,2.5),Space(2),Text("待确认",12.5,p.Blue,true));
             backText.Margin=new Thickness(3,5,7,5);
             var back=ButtonFor(backText,"返回待确认列表  Esc",BackToInbox);
@@ -89,7 +100,6 @@ namespace ClawdIsland
             label.Margin=new Thickness(0,0,5,0);
             var heading=Columns(back,null,label);
             heading.Margin=new Thickness(0,0,0,7);
-            panel.Children.Add(heading);
 
             var content=new StackPanel { Margin=new Thickness(13,11,13,12) };
             var title=Text(item.Title,14,p.Ink,true);
@@ -113,9 +123,8 @@ namespace ClawdIsland
                 var body=new TextBox {Text=originalMessage.Text, IsReadOnly=true, IsUndoEnabled=false,
                     TextWrapping=TextWrapping.Wrap, Foreground=p.Ink, Background=Brushes.Transparent,
                     BorderThickness=new Thickness(0), Padding=new Thickness(0), FontFamily=Art.Typeface,
-                    FontSize=14, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-                    HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
-                    MaxHeight=Math.Max(64,Math.Min(wide?390:245,maxHeight-275)) };
+                    FontSize=14, VerticalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                    HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
                 AutomationProperties.SetName(body,"飞书原消息");
                 TextBlock.SetLineHeight(body,22);
                 content.Children.Add(body);
@@ -131,7 +140,12 @@ namespace ClawdIsland
             var card=Box(content,p.BlueTint,14);
             card.BorderThickness=new Thickness(1);
             card.BorderBrush=p.Color("363D75D6","5077B1FF");
-            panel.Children.Add(card);
+            scroll=new ScrollViewer {
+                Content=card, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Focusable=false,
+                MaxHeight=Math.Max(64,Math.Min(wide?510:355,maxHeight-175)),
+                PanningMode=PanningMode.VerticalOnly
+            };
             var tools=Row();
             var left=Row();
             if (!String.IsNullOrEmpty(item.Url))
@@ -156,8 +170,7 @@ namespace ClawdIsland
             }
             var footer=Columns(left,null,tools);
             footer.Margin=new Thickness(0,10,0,13);
-            panel.Children.Add(footer);
-            return panel;
+            return StretchRows(scroll,heading,scroll,footer);
         }
     }
 }

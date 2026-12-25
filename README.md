@@ -4,7 +4,7 @@
 
 ## Windows 10 / 11
 
-Glass Island 的 Windows 客户端 Clawd Island 通过本机 Clawd Studio Kit 读取会话和待办。当前源码为 **1.4**，新增飞书原文预览、可选的只读 Agent Mail 邮箱和 Claude Code 终端跳转。使用这些功能请按[Windows 构建说明](Windows/README.md#构建与测试)编译。
+Glass Island 的 Windows 客户端 Clawd Island 通过本机 Clawd Studio Kit 读取会话和待办。当前源码为 **1.8**，支持按 Agent 区分会话、定位命令行终端、调整面板尺寸、打开飞书原文和查看本机 Agent Mail 邮箱。使用这些功能请按[Windows 构建说明](Windows/README.md#构建与测试)编译。
 
 已发布的 **v2.5.0** 包含 Windows 客户端 **1.1**，可下载[当前用户安装包](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland-Setup.exe)或[便携版](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland.exe)。两个文件均未签名，可用 [SHA-256 校验文件](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/SHA256SUMS.txt)核对。
 
