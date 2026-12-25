@@ -50,7 +50,7 @@
 
 ## 构建与测试
 
-在仓库根目录使用 PowerShell 和 Windows 自带的 .NET Framework C# 编译器。构建不下载依赖。
+在仓库根目录运行 `Windows\build.cmd`，使用 Windows 自带的 .NET Framework C# 编译器即可构建，无需下载依赖或更改 PowerShell 执行策略。若系统允许执行本地 PowerShell 脚本，可用下面的命令一起构建和测试。
 
 ```powershell
 .\Windows\build.ps1 -Test
