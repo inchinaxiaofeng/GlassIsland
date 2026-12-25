@@ -20,6 +20,11 @@ namespace ClawdIsland
         string mailHome;
         MailSnapshot mail;
         bool mailEnabled, showMail, mailBusy, mailChecked;
+        TeamMailStore teamStore;
+        MailSnapshot teamMail;
+        bool teamEnabled, localEnabled, teamSelected, teamBusy, teamChecked, teamOffline, teamBusyShown;
+        string teamStatus="连接中";
+        DateTime nextTeamCheck;
         DateTime nextMailCheck;
         enum MailView { All, Inbox, Unread }
         MailView mailView;
@@ -28,15 +33,26 @@ namespace ClawdIsland
         MailItem mailSelection;
         List<MailItem> conversation;
         bool threadFailed;
-        int MailUnread { get { return mail==null ? 0 : mail.Unread.Count; } }
+        MailSnapshot CurrentMail { get { return teamSelected?teamMail:mail; } }
+        int MailUnread { get { return (mail==null?0:mail.Unread.Count)+(teamMail==null?0:teamMail.Unread.Count); } }
 
-        // Only an explicitly configured internal mailbox. Never discover other
-        // identities or read team mount settings, shortcuts or CLI scripts.
+        // Each source is opted into separately. Never infer a team mount from
+        // an internal mailbox, or pass an external store to the local reader.
         void ConfigureMail()
         {
-            var path=Path.Combine(Profile,".config","clawd-studio","island-mail.txt");
-            if (!File.Exists(path)) return;
-            mailEnabled=true;
+            var folder=Path.Combine(Profile,".config","clawd-studio");
+            var path=Path.Combine(folder,"island-mail.txt");
+            var teamPath=Path.Combine(folder,"island-team.json");
+            teamEnabled=File.Exists(teamPath);
+            localEnabled=File.Exists(path);
+            mailEnabled=localEnabled || teamEnabled;
+            teamSelected=teamEnabled && !localEnabled;
+            if (teamEnabled)
+            {
+                try { teamStore=new TeamMailStore(teamPath); }
+                catch (Exception) { teamChecked=teamOffline=true; teamStatus="请检查配置"; }
+            }
+            if (!localEnabled) return;
             try
             {
                 var info=new FileInfo(path);
@@ -82,17 +98,75 @@ namespace ClawdIsland
             nextMailCheck=DateTime.UtcNow.AddSeconds(next==null?15:5);
             if (mailChecked && SameMail(mail,next)) return;
             mailChecked=true;
-            int count=Arrivals(mail,next);
-            bool reload=ThreadChanged(mail,next,mailSelection);
-            mail=next;
-            if (mailSelection!=null && (mail==null || !mail.Messages.Any(
+            UpdateMailbox(false,next,false);
+        }
+
+        async void RefreshTeam(bool manual=false)
+        {
+            if (teamBusy || closed || teamStore==null) return;
+            // Paint the verified cache before waiting for a network round trip.
+            // Reopening the panel never starts an extra remote check.
+            bool pull=teamChecked && DateTime.UtcNow>=nextTeamCheck;
+            if (pull) nextTeamCheck=DateTime.UtcNow.AddMinutes(1);
+            teamBusy=true;
+            if (manual && showMail && teamSelected) Render(false);
+            string state=null;
+            MailSnapshot next=null;
+            try { next=await Task.Run(()=>teamStore.Read(pull,out state)); }
+            catch (Exception) { state="blocked"; }
+            finally { teamBusy=false; }
+            if (closed) return;
+            string previous=teamStatus;
+            if (pull || !teamChecked || next==null || teamMail==null)
+            {
+                teamOffline=state=="offline" || state=="blocked" || state=="pending";
+                switch (state)
+                {
+                    case "synced": teamStatus="刚刚同步"; break;
+                    case "shared": teamStatus="接收器同步"; break;
+                    case "pending": teamStatus="待发 · 显示缓存"; break;
+                    case "busy": teamStatus="同步中 · 缓存"; break;
+                    case "offline": teamStatus="离线 · 显示缓存"; break;
+                    case "cache": teamStatus="本地缓存"; break;
+                    default: teamStatus="请检查连接"; break;
+                }
+            }
+            teamChecked=true;
+            UpdateMailbox(true,next,manual || previous!=teamStatus || (showMail && teamSelected && teamBusyShown));
+        }
+
+        void UpdateMailbox(bool team,MailSnapshot next,bool force)
+        {
+            var before=team?teamMail:mail;
+            if (team && !force && SameMail(before,next)) return;
+            int count=Arrivals(before,next);
+            bool active=teamSelected==team;
+            bool reload=active && ThreadChanged(before,next,mailSelection);
+            if (team) teamMail=next; else mail=next;
+            if (active && mailSelection!=null && (next==null || !next.Messages.Any(
                 m=>m.Id==mailSelection.Id && m.ThreadId==mailSelection.ThreadId)))
                 ClearThread();
-            if (reload && mailSelection!=null) ShowThread(mailSelection);
+            if (active && (reload || threadFailed) && mailSelection!=null) ShowThread(mailSelection);
             else if (dragging || editing) pendingLayout=true;
             else Render(false);
             if (count>0 && tray!=null)
-                tray.ShowBalloonTip(3500,"Agent Mail","收到 "+count+" 封新邮件",System.Windows.Forms.ToolTipIcon.Info);
+                tray.ShowBalloonTip(3500,team?"Agent Mail · 团队":"Agent Mail","收到 "+count+" 封新邮件",System.Windows.Forms.ToolTipIcon.Info);
+        }
+
+        void SelectMailbox(bool team)
+        {
+            if (team==teamSelected || !(team?teamEnabled:localEnabled)) return;
+            ClearThread();
+            teamSelected=team;
+            mailView=MailView.All;
+            mailOffset=0;
+            mailLimit=MailPage;
+            Render(false);
+        }
+
+        void RefreshSelectedMailbox()
+        {
+            if (teamSelected) RefreshTeam(true); else RefreshMail();
         }
 
         void ExpandMail()
@@ -103,6 +177,10 @@ namespace ClawdIsland
             bool animate=!expanded;
             if (!showMail)
             {
+                if (teamEnabled && teamMail!=null && (mail==null || (mail.Unread.Count==0 && teamMail.Unread.Count>0)))
+                    teamSelected=true;
+                else if (localEnabled && mail!=null && (teamMail==null || (teamMail.Unread.Count==0 && mail.Unread.Count>0)))
+                    teamSelected=false;
                 mailView=MailView.All;
                 mailLimit=MailPage;
             }
@@ -112,7 +190,7 @@ namespace ClawdIsland
             message="";
             Render(animate);
             Activate();
-            RefreshMail();
+            if (!teamSelected) RefreshMail();
         }
 
         void ClearThread()
@@ -141,14 +219,22 @@ namespace ClawdIsland
 
         async void ShowThread(MailItem item)
         {
-            if (!showMail || closed || mail==null || mailStore==null || item==null) return;
+            bool team=teamSelected;
+            if (!showMail || closed || CurrentMail==null || item==null ||
+                (team?teamStore==null:mailStore==null)) return;
             if (mailSelection==null) mailOffset=scroll==null ? 0 : scroll.VerticalOffset;
             ClearThread();
             mailSelection=item;
             int version=threadRequest;
             Render(false);
             List<MailItem> result=null;
-            try { result=await Task.Run(()=> { lock (mailGate) return mailStore.Thread(item); }); }
+            try
+            {
+                result=await Task.Run(()=> {
+                    if (team) return teamStore.Thread(item);
+                    lock (mailGate) return mailStore.Thread(item);
+                });
+            }
             catch (Exception) { /* Never put paths or message data into error text. */ }
             if (closed || version!=threadRequest) return;
             conversation=result;
@@ -194,11 +280,11 @@ namespace ClawdIsland
                         !String.Equals(data.home,mailHome,StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException();
                 }
-                if (closed || !showMail) return;
+                if (closed || !showMail || teamSelected) return;
                 using (Process.Start(new ProcessStartInfo(MailWeb) { UseShellExecute=true })) { }
                 Collapse();
             }
-            catch (Exception) { if (showMail) Notice("未能连接该邮箱的本机工作台"); }
+            catch (Exception) { if (showMail && !teamSelected) Notice("未能连接该邮箱的本机工作台"); }
         }
     }
 }

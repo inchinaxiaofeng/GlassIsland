@@ -12,6 +12,8 @@ set "out=..\.build"
 if not exist "%out%\" mkdir "%out%"
 set "options=/nologo /optimize+ /codepage:65001 /langversion:5 /target:winexe /win32icon:Island.ico /win32manifest:app.manifest"
 "%fx%\csc.exe" %options% /main:ClawdIsland.Program /out:"%out%\ClawdIsland.exe" ^
+    /resource:TeamMail.py,TeamMail.py /resource:Assets\claude.png,Agents.claude.png ^
+    /resource:Assets\codex.png,Agents.codex.png /resource:Assets\antigravity.png,Agents.antigravity.png ^
     /r:"%fx%\WPF\PresentationCore.dll" /r:"%fx%\WPF\PresentationFramework.dll" /r:"%fx%\WPF\WindowsBase.dll" ^
     /r:"%fx%\WPF\UIAutomationClient.dll" /r:"%fx%\WPF\UIAutomationTypes.dll" ^
     /r:System.Xaml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll *.cs
