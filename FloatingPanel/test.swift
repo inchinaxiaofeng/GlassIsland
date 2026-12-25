@@ -16,7 +16,9 @@ extension PanelApp {
                 let v = panel.contentView!
                 v.layoutSubtreeIfNeeded()
                 let rep = v.bitmapImageRepForCachingDisplay(in:v.bounds)!
-                v.cacheDisplay(in:v.bounds,to:rep)
+                v.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    v.cacheDisplay(in:v.bounds,to:rep)
+                }
                 try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:path+"-"+name+".png"))
             }
             for path in ["chat/open?openChatId=oc_demo&position=48",
@@ -28,6 +30,34 @@ extension PanelApp {
             for invalid in ["file:///example.html", "https://applink.feishu.cn.other.example/client/chat/open?a=b",
                             "https://applink.feishu.cn/client/other/open?a=b","https://applink.feishu.cn/client/chat/open"] {
                 verify(MessageLink.direct(URL(string:invalid)!) == nil,"leave other links alone")
+            }
+            do {
+                let chat = "https://applink.feishu.cn/client/chat/open?openChatId=oc_a1_B-X&position=103"
+                let thread = "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_ab&open_thread_id=omt_A-b_1&openchatid=oc_ab&openthreadid=omt_A-b_1&thread_position=9"
+                let invalid = [chat + "&next=1", chat + "#fragment", chat + "\n", " " + chat,
+                               chat.replacingOccurrences(of:"103",with:"１２３"),
+                               chat.replacingOccurrences(of:"oc_a1_B-X",with:"oc_%41"),
+                               thread.replacingOccurrences(of:"openchatid=oc_ab",with:"openchatid=oc_other"),
+                               thread.replacingOccurrences(of:"openthreadid=omt_A-b_1",with:"openthreadid=omt_other")]
+                verify(invalid.allSatisfy { MessageLink.source($0) == nil }, "reject altered Feishu links")
+                let links: [Any] = [chat,thread,NSNull(),42,["link":chat],"file:///example.html"]
+                let todos = links.enumerated().map { i,link -> [String:Any] in
+                    ["id":i+1,"title":"任务","status":i == 1 ? "done" : "todo","priority":"P1",
+                     "due_time":"","is_daily":0,"pomo_count":0,"inbox_url":link]
+                }
+                let data = try! JSONSerialization.data(withJSONObject:["sessions":[],"todos":todos])
+                let rows = try! JSONDecoder().decode(Snapshot.self,from:data).todos
+                let probe = Board()
+                verify(rows.count == links.count && rows[1].done &&
+                       probe.sourceURL(for:rows[0])?.absoluteString == chat &&
+                       probe.sourceURL(for:rows[1])?.absoluteString == thread &&
+                       rows.dropFirst(2).allSatisfy { probe.sourceURL(for:$0) == nil },
+                       "HUD links for pending and completed tasks ignore malformed and local sources")
+                probe.desk.tasks = [DeskItem(id:1,title:"任务",priority:"P1",due:"",origin:"",project:"",
+                                             url:thread,status:"todo",note:"",created:"",following:false)]
+                verify(probe.sourceURL(for:rows[0])?.absoluteString == thread &&
+                       MessageLink.source("file:///example.html",allowLocal:true)?.isFileURL == true,
+                       "Desk links take precedence and local board pages remain available")
             }
             do {
                 let sample = Session(id:"codex:sample",status:"RUNNING",source:"codex",workspace:"orchard",task:"查看回归记录")
@@ -49,20 +79,41 @@ extension PanelApp {
             verify(Bundle.main.url(forResource:"GlassIsland",withExtension:"icns")
                 .flatMap { NSImage(contentsOf:$0) } != nil,"bundled Glass Island icon loads")
             // Send events only to the isolated test panel, without moving the user's cursor.
-            @MainActor func mouse(_ type: NSEvent.EventType, at point: NSPoint) {
+            @MainActor func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) {
                 let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
                     timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:panel.windowNumber,
-                    context:nil,eventNumber:0,clickCount:type == .mouseMoved ? 0 : 1,pressure:0)!
+                    context:nil,eventNumber:0,clickCount:type == .mouseMoved ? 0 : clicks,pressure:0)!
                 panel.sendEvent(event)
             }
-            let titleCard = try! JSONDecoder().decode(Session.self,from:Data(#"{"id":"example","status":"RUNNING","conversationTitle":"原始标题","requestPreview":"最新请求","task":"旧请求","isCLI":true}"#.utf8))
-            verify(titleCard.cardText.title == "原始标题" && titleCard.cardText.preview == "最新请求" &&
+            let titleCard = try! JSONDecoder().decode(Session.self,from:Data(#"{"id":"example","status":"RUNNING","conversationTitle":"原始标题","summarizedTitle":true,"requestPreview":"最新请求","task":"旧请求","isCLI":true}"#.utf8))
+            verify(titleCard.cardText.summarized && titleCard.cardText.title == "原始标题" && titleCard.cardText.preview == "最新请求" &&
                    titleCard.commandLine && titleCard.cardText.rowHeight == 78,"decode separate title, request and CLI without growing the two-line card")
+            verify(["claude","codex","antigravity"].allSatisfy { name in
+                Bundle.main.url(forResource:name,withExtension:"png").flatMap { NSImage(contentsOf:$0) } != nil
+            },"all three session marks load from the bundle")
             var sampleCard = titleCard
             sampleCard.requestPreview = ""
             verify(sampleCard.cardText.preview == nil && sampleCard.cardText.rowHeight == 60,"explicit empty preview suppresses stale task")
             sampleCard.requestPreview = "  原始标题\n"
             verify(sampleCard.cardText.preview == nil,"do not repeat normalized title")
+            let noise = ["收到！", "OK.", "继续吧", "keep going", "<task-notification>已完成",
+                         "<system-reminder>通知", "<image name=\"[Image #1]\">", "/Users/demo/hidden.png",
+                         #"C:\work\hidden.png"#, "https://example.org/session", "www.example.org"]
+            verify(noise.allSatisfy { value in
+                sampleCard.requestPreview = value
+                return sampleCard.cardText.preview == nil && sampleCard.cardText.title == "原始标题"
+            },"ignore acknowledgements, notifications, attachments, paths and standalone links")
+            sampleCard.requestPreview = "继续检查 [同步报告](https://example.org/log) \n<task-id>hidden</task-id>"
+            verify(sampleCard.cardText.preview == "继续检查 同步报告","retain the request and the link label")
+            sampleCard.conversationTitle = "# AGENTS.md instructions\n<instructions>private</instructions>\n## My request for Codex:\n核对提交"
+            verify(sampleCard.cardText.title == "核对提交","extract a request after the instruction envelope")
+            sampleCard.conversationTitle = "https://example.org/"
+            sampleCard.requestPreview = "继续检查日志"
+            verify(sampleCard.cardText.title == "继续检查日志" && !sampleCard.cardText.summarized &&
+                   sampleCard.cardText.preview == nil,"an invalid summary falls back to the actual request")
+            sampleCard.workspace = "https-github-com-demo-project"
+            verify(sampleCard.project.isEmpty,"hide URL-derived project names")
+            sampleCard.workspace = nil
             sampleCard.conversationTitle = nil
             sampleCard.workspacePath = "/work/历史记录容错-深度4/workspaces/3"
             sampleCard.requestPreview = ""
@@ -307,6 +358,50 @@ extension PanelApp {
             }
             verify(roundedPanel(),"expanded backdrop follows the glass corners")
             await capture("sessions")
+            let baseFrame = panel.frame
+            let corner = NSPoint(x:baseFrame.width-3,y:3)
+            let dragPoint = NSPoint(x:corner.x+150,y:corner.y-220)
+            mouse(.leftMouseDown,at:corner)
+            mouse(.leftMouseDragged,at:dragPoint)
+            mouse(.leftMouseUp,at:panel.convertPoint(fromScreen:NSPoint(x:baseFrame.minX+dragPoint.x,y:baseFrame.minY+dragPoint.y)))
+            let resized = panel.frame
+            verify(resized.width == 530 && resized.height == baseFrame.height + 220 &&
+                   resized.minX == baseFrame.minX && resized.maxY == baseFrame.maxY,
+                   "corner resize keeps the opposite corner fixed")
+            verify(board.manualSize == resized.size && Board.restoredSize([530,Double(resized.height)]) == resized.size &&
+                   Board.restoredSize([1,2]) == nil && Board.restoredSize([530,.nan]) == nil,"validated saved panel size")
+            board.select(.todos)
+            verify(panel.frame.size == resized.size,"manual size survives tab changes")
+            fold()
+            verify(panel.frame.height == 38 && panel.frame.width == 238,"manual size leaves compact bar metrics intact")
+            board.select(.sessions)
+            verify(panel.frame == resized,"manual size survives collapse and reopen")
+            layout(on:[Display(id:"small",visible:NSRect(x:0,y:0,width:480,height:420))])
+            verify(panel.frame.width <= 468 && panel.frame.height <= 408 && board.manualSize == resized.size,
+                   "small display limits the frame without losing preferred size")
+            layout()
+            verify(panel.frame == resized,"larger display restores preferred size")
+            let originalSessions = board.state.sessions
+            let claude = Session(id:"claude:00000000-0000-0000-0000-00000000000a",status:"RUNNING",source:"claude",
+                                 workspace:"Atlas",conversationTitle:"核对共享窗口位置",summarizedTitle:true,
+                                 requestPreview:"检查多屏切换",unread:true)
+            verify(claude.isClaude && claude.hasTerminal && claude.agentID == nil &&
+                   claude.resumeCommand == "claude --resume " + claude.conversationID!,"Claude cards never route to Antigravity")
+            board.state.sessions.append(claude)
+            for name in ["claude","codex","antigravity"] {
+                verify(Bundle.main.url(forResource:name,withExtension:"png").flatMap { NSImage(contentsOf:$0) } != nil,
+                       "bundled client icon " + name)
+            }
+            await capture("resized")
+            panel.appearance = NSAppearance(named:.darkAqua)
+            await capture("dark-resized")
+            panel.appearance = nil
+            board.state.sessions = originalSessions
+            mouse(.leftMouseDown,at:NSPoint(x:panel.frame.width-3,y:panel.frame.height/2),clicks:2)
+            mouse(.leftMouseUp,at:NSPoint(x:panel.frame.width-3,y:panel.frame.height/2),clicks:2)
+            verify(board.manualSize == nil && panel.frame.size == baseFrame.size,"double-click restores automatic size")
+            reset()
+            await pause()
             @MainActor func footer(_ trailing: CGFloat) async {
                 let point = NSPoint(x:panel.frame.width-trailing,y:28)
                 mouse(.leftMouseDown,at:point)
@@ -646,6 +741,27 @@ extension PanelApp {
             verify(worker(17).target == .unavailable,"malformed rollout suffix rejected")
             verify(codex.desktopThread(historyID:worker(118).conversationID!) == nil,"wrong owner rejected by input monitor")
             let cli = worker(14)
+            let lockFolder = CodexThreads.home.appendingPathComponent("thread-writer-locks")
+            try! FileManager.default.createDirectory(at:lockFolder,withIntermediateDirectories:true)
+            let lock = lockFolder.appendingPathComponent(cli.conversationID! + ".lock")
+            try! Data().write(to:lock)
+            let plain = await TerminalNavigation.locate(cli, resume:false)
+            let explicit = await TerminalNavigation.locate(cli, resume:true)
+            verify(plain == .unavailable && explicit == .stopped,"only explicit restore can use an unowned CLI lock")
+            let handle = try! FileHandle(forReadingFrom:lock)
+            let occupied = await TerminalNavigation.locate(cli, resume:true)
+            verify(occupied == .unavailable,"unrelated lock owner cannot focus or trigger a second launch")
+            try! handle.close()
+            verify(TerminalNavigation.focusScript("/dev/ttys001") != nil &&
+                   TerminalNavigation.focusScript("/dev/ttys001\"") == nil,"terminal lookup only accepts valid TTY names")
+            let focusScript = NSAppleScript(source: TerminalNavigation.focusScript("/dev/ttys001")!)!
+            var scriptError: NSDictionary?
+            let compiled = focusScript.compileAndReturnError(&scriptError)
+            if let scriptError { print(scriptError) }
+            verify(compiled,"Terminal tab selection script compiles")
+            verify(TerminalNavigation.restoreScript("codex resume bad; echo",directory:"/tmp") == nil &&
+                   TerminalNavigation.restoreScript(cli.resumeCommand!,directory:"/tmp/../bad\n") == nil,
+                   "reject malformed terminal IDs and paths")
             verify(cli.link == nil && cli.resumeCommand == "codex resume " + cli.conversationID!,"CLI history is not a desktop destination")
             verify(worker(15).link == nil,"do not open exec workers")
             verify(worker(8).target == .parent(running.conversationID!),"explicit spawn parent")

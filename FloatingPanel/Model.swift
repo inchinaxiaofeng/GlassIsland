@@ -18,10 +18,11 @@ struct Session: Decodable, Identifiable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case id, status, source, workspace, workspacePath, createdAt, lastEvent, task, unread, statusSince, updatedAt
-        case conversationTitle, requestPreview, isCLI
+        case conversationTitle, summarizedTitle, requestPreview, isCLI
     }
     var task: String?
     var conversationTitle: String?
+    var summarizedTitle: Bool?
     var requestPreview: String?
     var isCLI: Bool?
     var unread: Bool?
@@ -39,32 +40,70 @@ struct Session: Decodable, Identifiable, Equatable {
         default: return "空闲"
         }
     }
-    var project: String { (workspace as NSString?)?.lastPathComponent ?? "" }
+    var project: String {
+        let workspace = workspace?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        let path = workspace.isEmpty ? (workspacePath ?? "") : workspace
+        guard !path.contains("://") else { return "" }
+        let label = (path as NSString).lastPathComponent.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !["-", ".", "..", "/"].contains(label),
+              label.range(of:#"(?i)^(?:https?[-_](?:github|gitlab|www)[-_]|[a-z]:$)"#,options:.regularExpression) == nil
+        else { return "" }
+        return label
+    }
     var isCodex: Bool { source == "codex" || (source == nil && id.hasPrefix("codex:")) }
-    var client: String { isCodex ? "Codex" : "Antigravity" }
+    var isClaude: Bool { source == "claude" || (source == nil && id.hasPrefix("claude:")) }
+    var client: String { isCodex ? "Codex" : isClaude ? "Claude Code" : "Antigravity" }
 
     struct CardText {
         let title: String
         let preview: String?
+        let summarized: Bool
         var rowHeight: Int { preview == nil ? 60 : 78 }
+
+        private static let metadata = #"(?i)</?(?:task-notification|task-id|tool-use-id|system-reminder|local-command-\w+|command-\w+|image|hook_event|send_user_message_question_reply|environment_context|instructions|teammate-message|user-prompt-submit-hook)\b"# +
+            #"|\[Image #\d+\]|(?:^|\n)(?:# Files mentioned by the user:|## codex-clipboard-|Image attachment:)"#
+        private static let briefReply = #"(?i)^(?:好(?:的|了)?|嗯+|行|可以(?:了)?|没问题|确认|同意|收到|谢谢|对|是的?|不用了|"# +
+            #"已(?:经)?(?:授权|审核|完成)(?:了)?|继续(?:吧|做|执行|完成|加油)?|再试(?:一下|一次)?|推(?:上去|一下|送)|加一下|"# +
+            #"ok(?:ay)?|yes|no|thanks?|continue|go ahead|keep going|retry|push)[！!。.，,]*$"#
 
         // Older HUDs send raw attachment preambles in task. Never surface
         // those paths, even when the marker was lost to upstream truncation.
         private static func clean(_ raw:String?) -> String {
             guard var text = raw?.trimmingCharacters(in:.whitespacesAndNewlines), !text.isEmpty else { return "" }
-            if text.hasPrefix("# Files mentioned by the user:") {
+            if text.hasPrefix("# Files mentioned by the user:") || text.hasPrefix("# AGENTS.md instructions") {
                 guard let marker = text.range(of:"## My request(?: for Codex)?:",options:.regularExpression) else { return "" }
                 text = String(text[marker.upperBound...])
             }
-            if let start = text.range(of:"<image name=") { text = String(text[..<start.lowerBound]) }
+            if let start = text.range(of:metadata,options:.regularExpression) {
+                text = String(text[..<start.lowerBound])
+            }
+            if text.contains("://") || text.localizedCaseInsensitiveContains("www.") {
+                text = text.replacingOccurrences(of:#"(?i)\[([^\]]+)\]\((?:https?|file|ftp|vscode|codex)://[^)]+\)"#,
+                                                 with:"$1",options:.regularExpression)
+                text = text.replacingOccurrences(of:#"(?i)(?:https?|file|ftp|vscode|codex)://[^\s，。！？；、（）<>\]]+|www\.[^\s，。！？；、（）<>\]]+"#,
+                                                 with:" ",options:.regularExpression)
+                text = text.trimmingCharacters(in:CharacterSet(charactersIn:" \t\r\n[]()<>，。…"))
+            }
+            if text.range(of:#"(?i)^(?:https?[-_]github[-_]|# Environment|# AGENTS\.md)"#,options:.regularExpression) != nil {
+                return ""
+            }
+            if text.contains("/") || text.contains("\\") {
+                text = text.replacingOccurrences(of:#"(?i)(?<![\w.])(?:[a-z]:[/\\]|[/\\]{2}|(?:~|\.{1,2})?/)[^\s，。！？；、（）<>"'\]]+"#,
+                                                 with:" ",options:.regularExpression)
+                text = text.trimmingCharacters(in:CharacterSet(charactersIn:" \t\r\n[]()<>\"'，。…"))
+            }
             let value = text.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
             return value == "等待新任务" ? "" : value
         }
 
         init(_ session:Session) {
             var name = Self.clean(session.conversationTitle)
+            summarized = session.summarizedTitle == true && !name.isEmpty
             // An explicit empty preview suppresses the raw task.
-            let request = Self.clean(session.requestPreview ?? session.task)
+            var request = Self.clean(session.requestPreview ?? session.task)
+            if request.range(of:Self.briefReply,options:.regularExpression) != nil {
+                request = ""
+            }
             if name.isEmpty, session.commandLine,
                let path = session.workspacePath ?? session.workspace {
                 let parts = path.split(separator:"/")
@@ -74,7 +113,8 @@ struct Session: Decodable, Identifiable, Equatable {
                 }
             }
             if name.isEmpty {
-                title = request.isEmpty ? "会话 " + String((session.conversationID ?? session.id).suffix(8)) : request
+                let prefix = session.project.isEmpty ? "会话 " : session.project + " · "
+                title = request.isEmpty ? prefix + String((session.conversationID ?? session.id).suffix(8)) : request
                 preview = nil
             } else {
                 title = name
@@ -88,7 +128,7 @@ struct Session: Decodable, Identifiable, Equatable {
         return target?.badge
     }
     var agentID: UUID? {
-        guard !isCodex, source == "antigravity" || source == nil,
+        guard !isCodex, !isClaude, source == "antigravity" || source == nil,
               let raw = conversationID else { return nil }
         return UUID(uuidString:raw)
     }
@@ -97,16 +137,24 @@ struct Session: Decodable, Identifiable, Equatable {
         return isCLI == true ? agentID : nil
     }
     var commandLine: Bool {
+        if isClaude { return true }
         if agentTarget != nil { return terminalAgentID != nil }
         if case .terminal = target { return true }
         return isCLI == true
+    }
+    var hasTerminal: Bool {
+        if isClaude || terminalAgentID != nil { return true }
+        if case .terminal = target { return true }
+        return false
     }
 
     // Only the local tracker prefix is stripped. Never use a URL supplied by
     // the event itself, or substitute a potentially ambiguous project name.
     var conversationID: String? {
-        let raw = isCodex && id.hasPrefix("codex:") ? String(id.dropFirst(6)) : id
-        guard let uuid = UUID(uuidString:raw), uuid.uuidString.lowercased() == raw.lowercased()
+        let prefix = isCodex ? "codex:" : isClaude ? "claude:" : "antigravity:"
+        let raw = id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
+        guard let uuid = UUID(uuidString:raw), uuid.uuidString.lowercased() == raw.lowercased(),
+              uuid.uuidString != "00000000-0000-0000-0000-000000000000"
         else { return nil }
         return uuid.uuidString.lowercased()
     }
@@ -115,6 +163,7 @@ struct Session: Decodable, Identifiable, Equatable {
         return URL(string:"codex://threads/" + uuid)
     }
     var resumeCommand: String? {
+        if isClaude, let id = conversationID { return "claude --resume " + id }
         if let terminalAgentID { return "agy --conversation " + terminalAgentID.uuidString.lowercased() }
         guard isCodex, conversationID != nil else { return nil }
         if case .terminal(let id) = target { return "codex resume " + id }
@@ -131,7 +180,24 @@ struct Todo: Codable, Identifiable, Equatable {
     var is_daily: Int
     var pomo_count: Int
     var due_state: String?
+    var inbox_url: String?
     var done: Bool { status == "done" }
+}
+
+extension Todo {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(Int.self, forKey: .id)
+        title = try fields.decode(String.self, forKey: .title)
+        priority = try fields.decode(String.self, forKey: .priority)
+        status = try fields.decode(String.self, forKey: .status)
+        due_time = try fields.decode(String.self, forKey: .due_time)
+        is_daily = try fields.decode(Int.self, forKey: .is_daily)
+        pomo_count = try fields.decode(Int.self, forKey: .pomo_count)
+        due_state = try fields.decodeIfPresent(String.self, forKey: .due_state)
+        // A malformed optional link must not discard the rest of the HUD.
+        inbox_url = try? fields.decode(String.self, forKey: .inbox_url)
+    }
 }
 
 struct Snapshot: Decodable, Equatable {
@@ -290,7 +356,16 @@ final class Board: ObservableObject {
         guard mode == .compact, mail?.expanded != true, relay?.expanded != true else { return }
         highlight = Highlight(source:source)
     }
-    @Published var maxHeight: CGFloat = 610
+    var availableSize = NSSize(width: 1000, height: 630)
+    @Published var manualSize: NSSize?
+    private static let sizeKey = "expandedPanelSize"
+    nonisolated static let minimumSize = NSSize(width: 380, height: 350)
+
+    static func restoredSize(_ values: [Double]?) -> NSSize? {
+        guard let values, values.count == 2, values.allSatisfy({ $0.isFinite && $0 <= 16384 }),
+              values[0] >= minimumSize.width, values[1] >= minimumSize.height else { return nil }
+        return NSSize(width: values[0], height: values[1])
+    }
     #if TEST
     var openConversation: (URL) -> Bool = { _ in false }
     var launchAgent: () async throws -> pid_t = { throw Antigravity.Failure.unavailable }
@@ -339,6 +414,7 @@ final class Board: ObservableObject {
     private var ranks: [Int] = []
     init() {
         #if !TEST
+        manualSize = Self.restoredSize(prefs.array(forKey: Self.sizeKey) as? [Double])
         ranks = prefs.array(forKey: "todoOrder") as? [Int] ?? []
         if let raw = prefs.string(forKey: "tab"), let saved = Tab(rawValue: raw) { tab = saved == .summary && !hasDesk ? .todos : saved }
         #endif
@@ -360,29 +436,53 @@ final class Board: ObservableObject {
                 + (relay == nil ? 0 : IslandMetrics.relay)
             return NSSize(width:width, height:notice == nil || mail?.expanded == true || relay?.expanded == true ? IslandMetrics.height : 60)
         }
+        if let manualSize {
+            return NSSize(width: min(availableSize.width, manualSize.width),
+                          height: min(availableSize.height, manualSize.height))
+        }
+        let maxHeight = min(630, availableSize.height)
         let rowHeight: Int
         if tab == .sessions {
             rowHeight = state.sessions.reduce(0) { $0 + $1.cardText.rowHeight }
+                + max(0, state.sessions.count - 1) * 7 + 2
         } else {
             rowHeight = state.todos.reduce(0) { $0 + ($1.title.count > 18 ? 79 : 62) }
         }
         let extra = hasDesk && tab == .todos ? 95 + (desk.items.isEmpty ? 0 : 310) : 0
         let list = tab == .summary ? 395 : max(110, min(435, rowHeight + extra))
-        var h = CGFloat(list + 110 + (tab == .todos ? 33 : 0))
+        var h = CGFloat(list + 120 + (tab == .todos ? 33 : 0))
         if draft != nil { h += 94 }
         if focus != nil { h += 38 }
         if deleteTarget != nil { h += 45 }
         if message != nil || notice != nil || online == false { h += 35 }
         if reportPrompt { h += 90 }
-        if enlarged { return NSSize(width:540,height:maxHeight) }
-        return NSSize(width: 380, height: min(h, maxHeight))
+        if enlarged { return NSSize(width: min(540, availableSize.width), height: maxHeight) }
+        return NSSize(width: min(380, availableSize.width), height: min(h, maxHeight))
     }
     func reveal() {
         if state.waiting > 0 && draft == nil && deleteTarget == nil { select(.sessions) }
         else { setMode(.expanded) }
         focusPanel()
     }
-    func toggleSize() { enlarged.toggle(); layout() }
+    func saveSize() {
+        #if !TEST
+        if let manualSize {
+            prefs.set([Double(manualSize.width), Double(manualSize.height)], forKey: Self.sizeKey)
+        } else {
+            prefs.removeObject(forKey: Self.sizeKey)
+        }
+        #endif
+    }
+    func resetSize() {
+        manualSize = nil
+        enlarged = false
+        saveSize()
+        layout()
+    }
+    func toggleSize() {
+        if manualSize != nil || enlarged { resetSize() }
+        else { enlarged = true; layout() }
+    }
     func select(_ tab: Tab) {
         if tab != self.tab && draft != nil { hint("请先保存或取消编辑"); return }
         self.tab = tab
@@ -523,12 +623,33 @@ final class Board: ObservableObject {
         dismiss()
     }
     private var navigating = false
-    func jump(_ s: Session) async {
+    func jump(_ s: Session, resume: Bool = false) async {
         guard !saving, !navigating else { return }
         navigating = true
         defer { navigating = false }
         var parent = false
-        if s.isCodex {
+        if s.hasTerminal {
+            guard let command = s.resumeCommand else { hint("无法识别终端会话"); return }
+            let result = await TerminalNavigation.locate(s, resume: resume)
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .unavailable:
+                hint(s.isCodex ? s.target?.title ?? "无法定位终端" : Antigravity.Failure.terminal.rawValue)
+                return
+            case .running(let tty):
+                releasePanelFocus()
+                guard TerminalNavigation.focus(tty) else { hint("未确认终端切换，请右键复制恢复命令"); return }
+                foldAfterLaunch()
+            case .stopped:
+                guard resume, let path = s.workspacePath,
+                      TerminalNavigation.start(command, directory: path) else {
+                    hint("无法恢复，请右键复制命令到原项目终端")
+                    return
+                }
+                hint("已启动终端，请确认会话恢复")
+                return
+            }
+        } else if s.isCodex {
             let target = CodexThreads().resolve(s)
             guard target == s.target else { hint("会话状态已变化，请刷新后重试"); await refresh(); return }
             guard let url = s.link else { hint(target.title); return }
@@ -590,10 +711,11 @@ final class Board: ObservableObject {
         if parent { announce("已定位到子任务所属的主会话") }
         // An empty workspace marks just this card read without invoking the
         // server's title-based AppleScript, which could steal focus back.
-        if s.unread == true {
-            await mutate { [self] in
-                try await service.post("session/focus", ["id":s.id, "workspace":""])
-            }
+        if s.unread == true { await markRead(s) }
+    }
+    func markRead(_ s: Session) async {
+        await mutate { [self] in
+            try await service.post("session/focus", ["id":s.id, "workspace":""])
         }
     }
     func focusProject(_ s: Session) async {

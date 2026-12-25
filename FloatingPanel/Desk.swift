@@ -6,14 +6,27 @@ private typealias LocalState<Value> = SwiftUI.State<Value>
 
 // Keep the original HTTPS URL for copying or an explicit web fallback.
 enum MessageLink {
+    // Match the two canonical link formats produced by Kit, including the
+    // repeated chat and thread IDs. Validate before changing the scheme.
+    private static let pattern = try! NSRegularExpression(pattern:
+        #"\Ahttps://applink\.feishu\.cn/client/(?:chat/open\?openChatId=oc_[a-zA-Z0-9_-]+&position=[0-9]+|thread/open\?open_chat_id=(oc_[a-zA-Z0-9_-]+)&open_thread_id=(omt_[a-zA-Z0-9_-]+)&openchatid=\1&openthreadid=\2&thread_position=[0-9]+)\z"#)
+
     static func direct(_ url: URL) -> URL? {
-        guard url.scheme == "https", url.host == "applink.feishu.cn",
-              url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
-              ["/client/chat/open", "/client/thread/open"].contains(url.path),
-              url.query?.isEmpty == false,
+        let address = url.absoluteString
+        guard address.utf8.count <= 2048,
+              pattern.firstMatch(in:address, range:NSRange(address.startIndex..., in:address)) != nil,
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         parts.scheme = "feishu"
         return parts.url
+    }
+
+    static func source(_ address: String, allowLocal: Bool = false) -> URL? {
+        guard let url = URL(string:address) else { return nil }
+        if allowLocal && url.isFileURL && ["html","htm"].contains(url.pathExtension.lowercased()) {
+            return url
+        }
+        guard url.absoluteString == address, direct(url) != nil else { return nil }
+        return url
     }
 }
 
@@ -67,6 +80,12 @@ struct DeskData: Decodable, Equatable {
 enum DeskFilter:String,CaseIterable {case all="未完成", today="今天", follow="跟进中", done="已完成"}
 extension Board {
     func meta(_ id:Int) -> DeskItem? { desk.tasks.first{$0.id==id} }
+    func sourceURL(for todo: Todo) -> URL? {
+        if let address = meta(todo.id)?.url, let url = MessageLink.source(address, allowLocal:true) {
+            return url
+        }
+        return todo.inbox_url.flatMap { MessageLink.source($0) }
+    }
     var visibleRows:[Todo] {
         rows.filter { row in
             switch deskFilter {
@@ -206,7 +225,7 @@ private struct SuggestionTile:View {
                 }
             } else if !item.due.isEmpty { Text("期限  "+item.due).foregroundStyle(.secondary) }
             HStack {
-                if !item.url.isEmpty, let url=URL(string:item.url) {
+                if let url=MessageLink.source(item.url, allowLocal:item.source.hasPrefix("board_")) {
                     SourceButton(board:board, url:url, label:item.source.hasPrefix("board_") ? "看板原项 ↗" : "飞书原文 ↗")
                 }
                 if let address=item.boardURL, !address.isEmpty, let url=URL(string:address), url.isFileURL, ["html","htm"].contains(url.pathExtension.lowercased()) {

@@ -2,11 +2,48 @@ import AppKit
 import SwiftUI
 import OSLog
 
+struct PanelResize {
+    let edge: NSCursor.FrameResizePosition
+    let initial: NSRect
+    let pointer: NSPoint
+    let bounds: NSRect
+
+    static func edge(at point: NSPoint, size: NSSize) -> NSCursor.FrameResizePosition? {
+        let left = point.x < 8, right = point.x > size.width - 8
+        if point.y > size.height - 8 { return left ? .topLeft : right ? .topRight : .top }
+        if point.y < 8 { return left ? .bottomLeft : right ? .bottomRight : .bottom }
+        if left { return .left }
+        if right { return .right }
+        return nil
+    }
+
+    func frame(at point: NSPoint) -> NSRect {
+        let dx = (point.x - pointer.x).rounded(), dy = (point.y - pointer.y).rounded()
+        let minWidth = min(Board.minimumSize.width, bounds.width)
+        let minHeight = min(Board.minimumSize.height, bounds.height)
+        var left = initial.minX, right = initial.maxX, bottom = initial.minY, top = initial.maxY
+        switch edge {
+        case .left, .topLeft, .bottomLeft: left = max(bounds.minX, min(left + dx, right - minWidth))
+        case .right, .topRight, .bottomRight: right = min(bounds.maxX, max(right + dx, left + minWidth))
+        default: break
+        }
+        switch edge {
+        case .bottom, .bottomLeft, .bottomRight: bottom = max(bounds.minY, min(bottom + dy, top - minHeight))
+        case .top, .topLeft, .topRight: top = min(bounds.maxY, max(top + dy, bottom + minHeight))
+        default: break
+        }
+        return NSRect(x: left, y: bottom, width: right - left, height: top - bottom)
+    }
+}
+
 final class HUD: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     weak var board: Board?
     var hidePanel: () -> Void = {}
+    var resizePanel: (NSRect, Bool) -> Void = { _,_ in }
+    private var resizing: PanelResize?
+    private var resizingCursor = false
 
     weak var shortcuts: IslandShortcuts?
     private var selected = false
@@ -18,8 +55,39 @@ final class HUD: NSPanel {
     }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown { focusIsland() }
+        if handleResize(event) { return }
         if shortcuts?.handleLocal(event) == true { return }
         super.sendEvent(event)
+    }
+    private func handleResize(_ event: NSEvent) -> Bool {
+        guard let board, board.mode == .expanded else {
+            resizing = nil
+            if resizingCursor { NSCursor.arrow.set(); resizingCursor = false }
+            return false
+        }
+        let location = event.locationInWindow
+        if let resizing, event.type == .leftMouseDragged || event.type == .leftMouseUp {
+            let finished = event.type == .leftMouseUp
+            let next = resizing.frame(at: convertPoint(toScreen: location))
+            if finished { self.resizing = nil }
+            if next != resizing.initial || board.manualSize != nil { resizePanel(next, finished) }
+            return true
+        }
+        guard event.type == .mouseMoved || event.type == .leftMouseDown || event.type == .cursorUpdate else { return false }
+        guard let edge = PanelResize.edge(at: location, size: frame.size) else {
+            if resizingCursor { NSCursor.arrow.set(); resizingCursor = false }
+            return false
+        }
+        NSCursor.frameResize(position: edge, directions: .all).set()
+        resizingCursor = true
+        guard event.type == .leftMouseDown else { return true }
+        if event.clickCount == 2 {
+            board.resetSize()
+        } else if let screen {
+            resizing = PanelResize(edge: edge, initial: frame, pointer: convertPoint(toScreen: location),
+                                   bounds: screen.visibleFrame.insetBy(dx: 6, dy: 6))
+        }
+        return true
     }
     override func resignKey() {
         selected = false
@@ -142,7 +210,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .notice("Host preflight: \(self.agentAccess.title, privacy: .public)")
         #endif
         for (title, action) in [("显示 / 隐藏",#selector(toggle)),("展开 Clawd Studio Kit",#selector(expand)),("收成灵动岛",#selector(fold)),
-                                ("移回屏幕顶部",#selector(reset)),("添加任务…",#selector(add)),
+                                ("移回屏幕顶部",#selector(reset)),("恢复面板自动大小",#selector(resetSize)),("添加任务…",#selector(add)),
                                 ("打开 Clawd Studio Kit 网页版",#selector(browser)),("退出 Glass Island",#selector(quit))] {
             if action == #selector(add) || action == #selector(quit) { menu.addItem(.separator()) }
             menu.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
@@ -184,6 +252,13 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.bridge.closeRelay()
         }
         panel.hidePanel = { [weak self] in self?.hide() }
+        panel.resizePanel = { [weak self] frame, finished in
+            guard let self, let screen = self.panel.screen else { return }
+            self.board.enlarged = false
+            self.board.manualSize = frame.size
+            if finished { self.board.saveSize() }
+            self.place(frame, on: screen, finished: finished, snap: false)
+        }
         board.layout = { [weak self] in self?.layout() }
         board.focusPanel = { [weak self] in self?.panel.focusIsland() }
         board.releasePanelFocus = { [weak self] in self?.releasePanelFocus() }
@@ -221,8 +296,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func layout(on screens: [IslandPlacement.Display], publish: Bool = true) {
         guard let (b,anchor) = placement.resolve(screens) else { return }
-        let limit = min(630, b.height)
-        if limit != board.maxHeight { board.maxHeight = limit }
+        board.availableSize = b.size
         let size = board.size
         let raised = board.mode == .expanded
         glass.cornerRadius = board.mode == .compact ? min(25,size.height / 2) : 26
@@ -280,9 +354,9 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               width:size.width, height:size.height)
         place(proposed,on:screen,finished:finished)
     }
-    func place(_ proposed:NSRect, on screen:NSScreen, finished:Bool) {
+    func place(_ proposed:NSRect, on screen:NSScreen, finished:Bool, snap:Bool = true) {
         let target = IslandPlacement.describe(screen)
-        placement = .dragged(proposed,on:target,primary:screen == NSScreen.screens.first,snap:finished)
+        placement = .dragged(proposed,on:target,primary:screen == NSScreen.screens.first,snap:finished && snap)
         #if !TEST
         if finished {
             UserDefaults.standard.set(try? JSONEncoder().encode(placement),forKey:IslandPlacement.key)
@@ -337,6 +411,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         layout()
     }
     @objc func add() { expand(); board.edit() }
+    @objc func resetSize() { board.resetSize() }
     @objc func browser() { NSWorkspace.shared.open(Service.base) }
     @objc func quit() { NSApp.terminate(nil) }
 }

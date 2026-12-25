@@ -321,11 +321,13 @@ private struct Glyph: View {
     let tip: String
     var color: Color = .secondary
     let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
     @LocalState private var over = false
     var body: some View {
         Button(action:action) {
             Image(systemName:icon).font(.system(size:12,weight:.semibold))
-                .foregroundStyle(color).frame(width:25,height:25)
+                .foregroundStyle(color == .primary ? (scheme == .dark ? Color.white : Color.black) : color)
+                .frame(width:25,height:25)
                 .background(.primary.opacity(over ? 0.09 : 0),in:RoundedRectangle(cornerRadius:7))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { over = $0 }.help(tip).accessibilityLabel(tip)
@@ -334,11 +336,13 @@ private struct Glyph: View {
 
 private struct Heading: View {
     @ObservedObject var board: Board
+    @Environment(\.colorScheme) private var scheme
     func segment(_ tab: Tab, _ n: Int) -> some View {
-        Button { board.select(tab) } label: {
+        let ink = scheme == .dark ? Color.white : Color.black
+        return Button { board.select(tab) } label: {
             Text(tab == .sessions && board.state.waiting > 0 ? "待处理 \(countText(board.state.waiting))" : (tab == .summary ? tab.rawValue : "\(tab.rawValue) \(n)")).monospacedDigit()
                 .font(.system(size:12,weight:board.tab == tab ? .semibold : .regular))
-                .foregroundStyle(board.tab == tab ? Color.primary : Color.secondary)
+                .foregroundStyle(ink.opacity(board.tab == tab ? 1 : 0.72))
                 .frame(width:63,height:25)
                 .background(board.tab == tab ? Color(nsColor:.controlBackgroundColor).opacity(0.62) : .clear,
                             in:RoundedRectangle(cornerRadius:8))
@@ -365,12 +369,20 @@ private struct Heading: View {
 
 private struct Tile: ViewModifier {
     var accent: Color? = nil
+    var wash: Color? = nil
     @LocalState private var over = false
     @Environment(\.colorScheme) var scheme
     func body(content: Content) -> some View {
         content.padding(.horizontal,11).padding(.vertical,9)
             .frame(maxWidth:.infinity,alignment:.leading)
             .background(Color(nsColor:.controlBackgroundColor).opacity(scheme == .dark ? 0.33 : 0.44),in:RoundedRectangle(cornerRadius:13))
+            .background {
+                if let wash {
+                    RoundedRectangle(cornerRadius:13)
+                        .fill(LinearGradient(colors:[wash.opacity(over ? 0.22 : 0.13),.clear],
+                                             startPoint:.leading,endPoint:.trailing))
+                }
+            }
             .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(accent ?? (over ? coral.opacity(0.6) : .primary.opacity(0.09))))
             .contentShape(Rectangle()).onHover { over = $0 }
     }
@@ -379,72 +391,127 @@ private struct Tile: ViewModifier {
 private struct SessionTile: View {
     let session: Session
     let board: Board
+    @Environment(\.colorScheme) private var scheme
+    private var ink: Color { scheme == .dark ? .white : .black }
+    private var detail: Color { ink.opacity(0.7) }
+
+    // Load each bundled mark once. A missing asset still leaves a usable card.
+    private struct Agent {
+        let icon: NSImage?
+        let light: Color
+        let dark: Color
+        let background: Color
+        let size: CGFloat
+
+        init(_ name:String, light:Color, dark:Color, background:Color, size:CGFloat) {
+            icon = Bundle.main.url(forResource:name,withExtension:"png").flatMap { NSImage(contentsOf:$0) }
+            self.light = light
+            self.dark = dark
+            self.background = background
+            self.size = size
+        }
+    }
+    private static let codex = Agent("codex",light:Color(red:0,green:0.41,blue:0.36),
+                                     dark:Color(red:0.44,green:0.88,blue:0.79),
+                                     background:Color(red:0.13,green:0.23,blue:0.22),size:42)
+    private static let claude = Agent("claude",light:Color(red:0.68,green:0.26,blue:0.12),
+                                      dark:Color(red:1,green:0.68,blue:0.53),
+                                      background:Color(red:1,green:0.96,blue:0.93),size:23)
+    private static let antigravity = Agent("antigravity",light:Color(red:0.08,green:0.36,blue:0.72),
+                                           dark:Color(red:0.52,green:0.77,blue:1),
+                                           background:Color(red:0.96,green:0.98,blue:1),size:25)
+
+    private var agent: Agent {
+        if session.isCodex { return Self.codex }
+        return session.isClaude ? Self.claude : Self.antigravity
+    }
+
+    private var mark: some View {
+        ZStack {
+            if let icon = agent.icon {
+                Image(nsImage:icon).resizable().scaledToFit().frame(width:agent.size,height:agent.size)
+            } else {
+                Image(systemName:"terminal").foregroundStyle(agent.light)
+            }
+        }.frame(width:28,height:28)
+         .background(agent.background,in:RoundedRectangle(cornerRadius:9))
+         .accessibilityHidden(true)
+    }
+
     var tint: Color {
         if session.waiting { return .orange }
         switch session.status {
         case "ERROR": return .red
         case "DONE": return mint
-        default: return session.active ? coral : .secondary
+        default: return session.active ? coral : detail
         }
     }
     private var timeLabel: some View {
         Group {
-            if let since = session.statusSince ?? session.updatedAt {
+            if let since = session.active ? (session.statusSince ?? session.createdAt ?? session.updatedAt)
+                                          : (session.updatedAt ?? session.statusSince) {
                 let date = Date(timeIntervalSince1970:since)
                 Text(date,style:session.active ? .timer : .time)
-                    .font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
+                    .font(.system(size:10,design:.monospaced)).foregroundStyle(detail)
                     .frame(width:57,alignment:.trailing).lineLimit(1)
             }
         }
     }
     var body: some View {
         let text = session.cardText
-        let description = [text.title,text.preview].compactMap { $0 }.joined(separator:"\n")
-        let terminal = session.terminalAgentID != nil
-        let action = session.target?.title ?? (terminal ? "请回到原终端查看" : "在 Antigravity 中打开")
+        let title = text.summarized ? "会话目标 · " + text.title : text.title
+        let description = [title,text.preview.map { "最近要求 · " + $0 }].compactMap { $0 }.joined(separator:"\n")
+        let terminal = session.hasTerminal
+        let action = terminal ? "切回原终端" : session.target?.title ?? "在 Antigravity 中打开"
         let project = session.project
+        let color = scheme == .dark ? agent.dark : agent.light
         Button { Task { await board.jump(session) } } label: {
             HStack(alignment:.top,spacing:9) {
-                Image(systemName:session.waiting ? "bubble.left.fill" : session.active ? "waveform" : (session.status == "ERROR" ? "exclamationmark.circle.fill" : "bubble.left.fill"))
-                    .foregroundStyle(tint).frame(width:23,height:23).background(tint.opacity(0.1),in:Circle())
+                mark.padding(.top,2)
                 VStack(alignment:.leading,spacing:3) {
                     HStack(spacing:5) {
-                        Text(session.client).fontWeight(.semibold).fixedSize()
-                        if session.commandLine {
-                            Text("命令行").foregroundStyle(.secondary).fixedSize()
-                        }
-                        if !project.isEmpty && project != "-" && project != text.title && !text.title.hasSuffix(" · " + project) {
-                            Text(project).truncationMode(.middle).foregroundStyle(SignalColor.project(session))
-                        }
-                        Spacer(minLength:2)
+                        Text(text.title).font(.system(size:13,weight:.bold)).foregroundStyle(ink)
+                            .frame(maxWidth:.infinity,alignment:.leading)
                         if session.unread == true { Circle().fill(coral).frame(width:6,height:6) }
-                        if let badge = session.targetBadge {
-                            Text(badge).foregroundStyle(.secondary).fixedSize()
-                        }
                         Text(session.label).foregroundStyle(tint).fontWeight(.medium).fixedSize()
                         Image(systemName:terminal || (session.isCodex && session.link == nil) ? "info.circle" : "arrow.up.right")
-                            .font(.system(size:10,weight:.medium)).foregroundStyle(.secondary)
+                            .font(.system(size:10,weight:.medium)).foregroundStyle(detail)
                     }.font(.system(size:11))
-                    HStack(spacing:6) {
-                        Text(text.title).font(.system(size:13,weight:.bold))
-                            .frame(maxWidth:.infinity,alignment:.leading)
-                        if text.preview == nil { timeLabel }
-                    }
-                    if let preview = text.preview {
-                        HStack(spacing:6) {
-                            Text(preview).font(.system(size:12)).foregroundStyle(.primary.opacity(0.76))
-                                .frame(maxWidth:.infinity,alignment:.leading)
-                            timeLabel
+                    HStack(spacing:5) {
+                        Text(session.client).fontWeight(.semibold).foregroundStyle(color).fixedSize()
+                        if session.commandLine {
+                            Text("命令行").foregroundStyle(detail).fixedSize()
                         }
+                        if let badge = session.targetBadge {
+                            Text(badge).foregroundStyle(detail).fixedSize()
+                        }
+                        if !project.isEmpty && project != text.title && !text.title.hasSuffix(" · " + project) {
+                            Text(project).truncationMode(.middle).foregroundStyle(session.isCodex ? SignalColor.project(session) : detail)
+                        }
+                        Spacer(minLength:2)
+                        timeLabel
+                    }.font(.system(size:11))
+                    if let preview = text.preview {
+                        HStack(spacing:4) {
+                            Text("最近要求").foregroundStyle(detail).fixedSize()
+                            Text(preview).font(.system(size:12)).foregroundStyle(ink.opacity(0.85))
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }.font(.system(size:11))
                     }
                 }.lineLimit(1)
-            }.modifier(Tile(accent:session.waiting ? gold : session.unread == true ? coral.opacity(0.65) : nil))
+            }.frame(height:CGFloat(text.rowHeight - 18),alignment:.top)
+             .modifier(Tile(accent:session.waiting ? gold : session.unread == true ? color.opacity(0.65) : nil,
+                            wash:color))
         }.buttonStyle(.plain)
          .help("\(description)\n\(action) · 右键查看更多操作")
          .contextMenu {
-             if !terminal {
-                 Button(action) { Task { await board.jump(session) } }
-                     .disabled(session.isCodex && session.link == nil)
+             Button(action) { Task { await board.jump(session) } }
+                 .disabled(terminal ? session.resumeCommand == nil : session.isCodex && session.link == nil)
+             if terminal && !session.isClaude && session.workspacePath?.hasPrefix("/") == true {
+                 Button("打开终端，已退出时恢复会话") { Task { await board.jump(session, resume:true) } }
+             }
+             if session.unread == true {
+                 Button("标为已读") { Task { await board.markRead(session) } }
              }
              if let link = session.link {
                  Button("复制目标会话链接") {
@@ -470,7 +537,7 @@ private struct SessionTile: View {
                          NSWorkspace.shared.open(page)
                      }
                  }
-             } else if session.isCodex, let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
+             } else if !terminal, session.isCodex, let workspace = session.workspace, !workspace.isEmpty, workspace != "-" {
                  Button("切换到项目窗口") { Task { await board.focusProject(session) } }
              }
              Divider()
@@ -513,10 +580,11 @@ private struct TodoTile: View {
                     if let meta=board.meta(todo.id) {
                         if meta.following && !todo.done { Text("跟进中").foregroundStyle(.orange) }
                         if !meta.project.isEmpty { Text(meta.project).lineLimit(1).foregroundStyle(SignalColor.projectName(meta.project)) }
-                        if !meta.url.isEmpty, let url=URL(string:meta.url) {
-                            SourceButton(board:board, url:url, label:"原文 ↗")
-                        }
                         if todo.due_time.isEmpty && !meta.due.isEmpty { Text(meta.due).foregroundStyle(String(meta.due.prefix(10)) < board.desk.date ? Color.red : .secondary) }
+                    }
+                    if let url=board.sourceURL(for:todo) {
+                        SourceButton(board:board, url:url, label:url.isFileURL ? "原文 ↗" : "飞书原文 ↗")
+                            .fixedSize()
                     }
                     if !todo.due_time.isEmpty {
                         Label(todo.due_time,systemImage:"clock").foregroundStyle(late ? Color.red : (todo.due_state == "soon" ? .orange : .secondary))
@@ -631,6 +699,7 @@ private struct ProgressLine: View {
 
 struct BoardView: View {
     @ObservedObject var board: Board
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         Group {
             if board.mode == .compact {
@@ -703,12 +772,19 @@ struct BoardView: View {
                         .frame(width:66,height:29)
                         .background(.primary.opacity(0.065),in:Capsule()).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(board.generating).help("打开日报中心，离线时查看本地日报")
-                Glyph(icon:board.enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                      tip:board.enlarged ? "还原面板大小" : "放大面板",color:.primary) { board.toggleSize() }
+                let restore = board.manualSize != nil || board.enlarged
+                Glyph(icon:restore ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      tip:restore ? "恢复自动大小" : "放大面板 · 拖动边缘或角落可调整大小",color:.primary) { board.toggleSize() }
 
             }
         }
+        .foregroundStyle(scheme == .dark ? Color.white : Color.black)
         .padding(.horizontal,14).padding(.top,11).padding(.bottom,13)
+        .overlay(alignment:.bottomTrailing) {
+            Image(systemName:"line.diagonal").font(.system(size:10,weight:.medium))
+                .foregroundStyle(scheme == .dark ? Color.white.opacity(0.7) : Color.black.opacity(0.6))
+                .padding(7).allowsHitTesting(false)
+        }
 
     }
 
