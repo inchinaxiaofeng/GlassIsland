@@ -89,7 +89,36 @@ namespace ClawdIsland
             view.Capture(dir,"empty-bar");
             view.expanded=true;
             view.Capture(dir,"empty");
+            view.CheckTitles(dir,now);
             view.hud.Dispose();
+        }
+
+        void CheckTitles(string dir,double now)
+        {
+            mailEnabled=mailChecked=expanded=true;
+            mail=new MailSnapshot();
+            showTodos=showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo { Id=1,Title="核对发布说明",Priority="P1" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000a",
+                Source="claude",IsCli=true,Status="RUNNING",Workspace="Atlas",StartedAt=now-684,
+                Title="排查离线同步失败",SummarizedTitle=true,Preview="检查断网重连后未上传的记录" });
+            state.Sessions.Add(new Session { Id="claude:00000000-0000-0000-0000-00000000000b",
+                Source="claude",IsCli=true,Status="RUNNING",Workspace="Atlas",StartedAt=now-12,
+                Title="更新架构设计文档",SummarizedTitle=true,Preview="先补充接口说明，保留原架构图" });
+            state.Sessions.Add(new Session { Id="codex:00000000-0000-0000-0000-00000000000c",
+                Source="codex",Status="DONE",Unread=true,Workspace="Clawd Studio",UpdatedAt=now-940,
+                Title="适配 Windows 灵动岛",SummarizedTitle=true,Preview="支持点击会话切回对应终端" });
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-titles");
+            }
+            state.Sessions[0].Title="改进 Windows 客户端离线同步重试与合并逻辑，覆盖断网重连和冲突恢复";
+            state.Sessions[0].Workspace="Demo Studio / Releases / 文档同步工具测试与验收窗口和边界检查";
+            state.Sessions[0].Preview="使用相同的测试样本检查同步、冲突合并和日志记录是否正常";
+            state.Sessions[0].Status="WAITING_FOR_APPROVAL";
+            Capture(dir,"long-title");
         }
 
         void CheckMail(string dir)

@@ -52,10 +52,9 @@ namespace ClawdIsland
 
             var name=s.Source=="codex" ? "Codex" : s.Source=="claude" ? "Claude Code" : "Antigravity";
             if (s.IsCli) name+=" · CLI";
-            string project=(s.Workspace??"").TrimEnd('\\','/').Split('\\','/').Last();
-            if (project=="-") project="";
+            string project=Session.ProjectLabel(s.Workspace);
             var projectText=Text(project,12.5,p.Project(project));
-            projectText.Margin=new Thickness(6,0,4,0);
+            projectText.Margin=new Thickness(8,0,4,0);
             var label=Text(Status(s),12,accent,true);
             var status=Row();
             if (s.Unread) status.Children.Add(new Border {
@@ -65,19 +64,26 @@ namespace ClawdIsland
             status.Children.Add(Space(4));
             bool claude=s.Source=="claude" && s.ResumeCommand.Length>0;
             status.Children.Add(Art.Icon(s.IsCli ? "terminal" : "go",claude?p.Orange:p.Muted,s.IsCli ? 15 : 12,2.4));
+            status.Margin=new Thickness(7,2,0,0);
+            status.VerticalAlignment=VerticalAlignment.Top;
             var block=new StackPanel();
-            block.Children.Add(Columns(Text(name,12.5,p.Secondary,true),projectText,status));
-            var title=Text(s.Title,14,p.Ink,true);
+            // Lead with the session's purpose. Keep status and timing in
+            // separate auto-sized columns so long labels cannot push them out.
+            var title=Text(s.Title,14.5,p.Ink,true);
+            title.TextWrapping=TextWrapping.Wrap;
+            title.LineHeight=21;
+            title.MaxHeight=42;
+            block.Children.Add(Columns(null,title,status));
             var stamp=Text(active ? Elapsed(s.StartedAt) : Timestamp(s.UpdatedAt),11.5,p.Muted);
             if (active) runningClocks[stamp]=s.StartedAt;
             stamp.Margin=new Thickness(9,0,0,0);
-            var second=Columns(null,title,stamp);
-            second.Margin=new Thickness(0,3,0,0);
+            var second=Columns(Text(name,12.5,p.Secondary,true),projectText,stamp);
+            second.Margin=new Thickness(0,2,0,0);
             block.Children.Add(second);
             if (!String.IsNullOrWhiteSpace(s.Preview))
             {
-                var preview=Text(s.Preview,12,p.Secondary);
-                preview.Margin=new Thickness(0,3,0,0);
+                var preview=Columns(Text("最近要求 · ",12,p.Muted),Text(s.Preview,12,p.Secondary),null);
+                preview.Margin=new Thickness(0,4,0,0);
                 block.Children.Add(preview);
             }
             var contents=Columns(mark,block,null);
@@ -85,7 +91,9 @@ namespace ClawdIsland
             var border=Box(contents,Brushes.Transparent,14);
             border.BorderThickness=new Thickness(1);
             border.BorderBrush=s.Unread||waiting?p.Emphasis:p.Line;
-            string details=s.Title+(String.IsNullOrWhiteSpace(s.Preview)?"":"\n"+s.Preview);
+            string details=(s.SummarizedTitle?"会话目标 · ":"")+s.Title+"\n"+name+
+                (project.Length>0?" · "+project:"")+
+                (String.IsNullOrWhiteSpace(s.Preview)?"":"\n最近要求 · "+s.Preview);
             if (claude) details+="\n单击切回原终端，已退出时可右键恢复会话";
             else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);

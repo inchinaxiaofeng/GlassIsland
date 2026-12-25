@@ -31,6 +31,7 @@ namespace ClawdIsland
         public string Id { get; set; }
         public string Title { get; set; }
         public string Preview { get; set; }
+        public bool SummarizedTitle { get; set; }
         public string Workspace { get; set; }
         public string WorkspacePath { get; set; }
         public string Source { get; set; }
@@ -39,6 +40,18 @@ namespace ClawdIsland
         public bool IsCli { get; set; }
         public double UpdatedAt { get; set; }
         public double StartedAt { get; set; }
+
+        // Keep the full workspace for activation. The display label should not
+        // be the generated URL slug of a projectless desktop thread.
+        internal static string ProjectLabel(string workspace)
+        {
+            if (String.IsNullOrWhiteSpace(workspace) || workspace.Contains("://")) return "";
+            var parts=(workspace ?? "").Trim().TrimEnd('\\','/').Split('\\','/');
+            var label=parts[parts.Length-1].Trim();
+            if (label=="-" || label=="." || label==".." ||
+                Regex.IsMatch(label,@"^(?:https?[-_](?:github|gitlab|www)[-_]|[a-z]:$)",RegexOptions.IgnoreCase)) return "";
+            return label;
+        }
 
         // Never open a link or copy shell text supplied by a session payload.
         internal string ConversationId
@@ -194,6 +207,7 @@ namespace ClawdIsland
             public string workspace { get; set; }
             public string workspacePath { get; set; }
             public string conversationTitle { get; set; }
+            public bool? summarizedTitle { get; set; }
             public string task { get; set; }
             public string requestPreview { get; set; }
             public string lastEvent { get; set; }
@@ -202,36 +216,54 @@ namespace ClawdIsland
             public double updatedAt { get; set; }
             public double statusSince { get; set; }
 
+            // Also protect old HUDs whose last request was replaced by a task
+            // completion event or whose default title was an attachment/URL.
+            static readonly Regex Metadata = new Regex(
+                @"</?(?:task-notification|task-id|tool-use-id|system-reminder|local-command-\w+|command-\w+|image|hook_event|" +
+                @"send_user_message_question_reply|environment_context|instructions|teammate-message|user-prompt-submit-hook)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            static readonly Regex Link = new Regex(
+                @"(?:https?|file|ftp|vscode|codex)://[^\s，。！？；（）<>]+|www\.[^\s，。！？；（）<>]+",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
             static string Clean(string value)
             {
                 var text = (value ?? "").Trim();
-                // Short request previews can end in the middle of a structured
-                // client reply. Don't show its internal IDs or JSON in the UI.
-                if (text.StartsWith("<send_user_message_question_reply>", StringComparison.Ordinal)
-                    || text.StartsWith("<environment_context>", StringComparison.Ordinal)
-                    || text.StartsWith("<INSTRUCTIONS>", StringComparison.Ordinal)) return "";
-                if (text.StartsWith("# Files mentioned by the user:", StringComparison.Ordinal))
+                if (text.StartsWith("# Files mentioned by the user:", StringComparison.Ordinal)
+                    || text.StartsWith("# AGENTS.md instructions", StringComparison.Ordinal))
                 {
                     var match = Regex.Match(text, @"## My request(?: for Codex)?:");
                     if (!match.Success) return "";
                     text = text.Substring(match.Index + match.Length);
                 }
-                var image = text.IndexOf("<image name=", StringComparison.Ordinal);
-                if (image >= 0) text = text.Substring(0, image);
+                var internalText = Metadata.Match(text);
+                if (internalText.Success) text = text.Substring(0, internalText.Index);
+                if (Link.IsMatch(text))
+                    text = Link.Replace(text," ").Trim(' ', '\t', '\r', '\n', '[', ']', '(', ')', '<', '>', '，', '。', '…');
                 text = Regex.Replace(text.Trim(), @"\s+", " ");
+                if (Regex.IsMatch(text, @"^(?:[a-zA-Z]:[/\\]|[/\\]{2}|(?:~|\.{1,2})?/[^/\s]+/|https?[-_]github[-_]|# Environment|# AGENTS\.md)",RegexOptions.IgnoreCase))
+                    return "";
                 return text == "等待新任务" ? "" : text;
             }
 
             public Session ToSession()
             {
                 var name = Clean(conversationTitle);
+                var summarized = summarizedTitle == true && name.Length > 0;
                 var preview = Clean(requestPreview ?? task);
+                if (Regex.IsMatch(preview,@"^(?:继续[吧]?|可以[了]?|好的?|收到|加一下|推上去|ok(?:ay)?|continue|keep going)[！!。.]*$",RegexOptions.IgnoreCase))
+                    preview="";
                 if (name.Length == 0) name = preview;
-                if (name.Length == 0) name = "会话 " + id.Substring(Math.Max(0, id.Length - 8));
+                if (name.Length == 0)
+                {
+                    var project=Session.ProjectLabel(workspace ?? workspacePath);
+                    var suffix=id.Substring(Math.Max(id.LastIndexOf(':')+1,id.Length-8));
+                    name=(project.Length>0 ? project+" · " : "会话 ")+suffix;
+                }
                 var client = source ?? (id.StartsWith("codex:", StringComparison.Ordinal) ? "codex" :
                                         id.StartsWith("claude:", StringComparison.Ordinal) ? "claude" : "antigravity");
                 return new Session {
-                    Id = id, Title = name, Preview = preview == name ? "" : preview,
+                    Id = id, Title = name, Preview = preview == name ? "" : preview, SummarizedTitle = summarized,
                     Workspace = workspace ?? workspacePath ?? "", WorkspacePath = workspacePath ?? "",
                     Source = client,
                     Status = lastEvent == "PermissionRequest" ? "WAITING_FOR_APPROVAL" : status,

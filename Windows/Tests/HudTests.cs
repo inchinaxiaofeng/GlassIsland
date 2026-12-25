@@ -130,6 +130,39 @@ static class HudTests
         }
     }
 
+    static async Task CheckSessionTitles()
+    {
+        var fake = new Fake();
+        using (var hud = new Hud(fake,_=>{ throw new Exception("unexpected link"); }))
+        {
+            fake.Reply=@"{""sessions"":[
+                {""id"":""claude:s1"",""workspace"":""same"",""status"":""RUNNING"",""summarizedTitle"":true,
+                 ""conversationTitle"":""排查离线同步失败"",""requestPreview"":""核对重试次数""},
+                {""id"":""claude:s2"",""workspace"":""same"",""status"":""RUNNING"",""summarizedTitle"":true,
+                 ""conversationTitle"":""更新架构设计文档"",""requestPreview"":""<task-notification><task-id>hidden""},
+                {""id"":""claude:s3"",""workspace"":""same"",""status"":""RUNNING"",
+                 ""conversationTitle"":""<task-notification> hidden"",""requestPreview"":""<system-reminder> hidden""},
+                {""id"":""codex:s4"",""status"":""DONE"",""conversationTitle"":""https://example.test/private"",
+                 ""requestPreview"":""# Files mentioned by the user: hidden ## My request: 调整主题""},
+                {""id"":""codex:s5"",""status"":""DONE"",""workspace"":""https-github-com-example-repo"",
+                 ""conversationTitle"":""C:\\Private directory\\file.md"",""requestPreview"":""<local-command-stdout>hidden""},
+                {""id"":""codex:s6"",""status"":""RUNNING"",""task"":""[https://example.test](https://example.test) 检查安装包""},
+                {""id"":""s7"",""status"":""DONE"",""conversationTitle"":""手动命名"",""requestPreview"":""手动命名""},
+                {""id"":""s8"",""status"":""DONE"",""conversationTitle"":""<hook_event> hidden"",""requestPreview"":""继续""}
+            ],""todos"":[]}";
+            var cards=(await hud.ReadAsync()).Sessions;
+            Check(cards[0].SummarizedTitle && cards[0].Title=="排查离线同步失败" && cards[0].Preview=="核对重试次数",
+                  "stable summary with a separate request");
+            Check(cards[1].Title=="更新架构设计文档" && cards[1].Preview=="","suppress task XML");
+            Check(cards[2].Title=="same · s3" && cards[2].Preview=="","project and short id fallback");
+            Check(cards[3].Title=="调整主题" && cards[3].Preview=="","prefer request to old URL title");
+            Check(cards[4].Title=="会话 s5" && Session.ProjectLabel(cards[4].Workspace)=="","hide path and slug");
+            Check(cards[5].Title=="检查安装包","remove URL wrappers");
+            Check(cards[6].Title=="手动命名" && !cards[6].SummarizedTitle && cards[6].Preview=="","legacy name");
+            Check(cards[7].Title=="会话 s8" && cards[7].Preview=="","ignore metadata and short confirmations");
+        }
+    }
+
     static async Task CheckClaudeFocus()
     {
         var fake = new Fake();
@@ -164,6 +197,7 @@ static class HudTests
 
     static async Task Run()
     {
+        await CheckSessionTitles();
         await CheckClaudeFocus();
         CheckLinks();
         await CheckOriginal();

@@ -1,4 +1,4 @@
-# Clawd Island 1.4 for Windows
+# Clawd Island 1.5 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -42,6 +42,17 @@
 灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。由 Kit 按项目名匹配的窗口依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
+
+## 自动总结会话标题
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Previews/dark-titles.png">
+  <img src="Previews/light-titles.png" width="410" alt="同一项目内的两个 Claude Code 会话显示不同的工作目标，第三个会话使用 Codex">
+</picture>
+
+每张会话卡片第一行展示工作目标和当前状态，第二行标明客户端、项目和时间。「最近要求」摘自用户的有效输入。悬停可查看完整标题和请求预览。点击卡片仍按原会话编号跳转。
+
+更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support#Windows-会话标题) 并在本机启用会话标题后，后台用当前 Codex 账号为面板里的会话生成独立的中文短标题。手动命名优先，简单确认和工具通知不会覆盖工作目标。标题只用于展示，不改写原客户端的对话名称。未启用时沿用本机标题和请求预览。
 
 ## Agent Mail
 
