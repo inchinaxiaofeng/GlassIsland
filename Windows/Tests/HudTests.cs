@@ -50,9 +50,8 @@ static class HudTests
         if (!value) throw new Exception(label);
     }
 
-    static void CheckLinks()
+    static void CheckLinks(FeishuSource item)
     {
-        var item = new InboxItem();
         foreach (var url in new[] { Chat, ThreadLink })
         {
             item.Url = url;
@@ -74,6 +73,27 @@ static class HudTests
             item.Url = value;
             Check(item.Url == "" && item.OriginalTarget(false) == "" && item.OriginalTarget(true) == "",
                   "reject noncanonical original link");
+        }
+    }
+
+    static async Task CheckTodoLinks()
+    {
+        var fake = new Fake();
+        using (var hud = new Hud(fake, _ => { throw new Exception("unexpected launch"); }))
+        {
+            fake.Reply = @"{""sessions"":[],""todos"":[
+                {""id"":1,""title"":""跟进发布"",""inbox_url"":""" + Chat + @"""},
+                {""id"":2,""title"":""核对报告"",""status"":""done"",""inbox_url"":""" + ThreadLink + @"""},
+                {""id"":3,""title"":""手动添加""},
+                {""id"":4,""inbox_url"":""file:///example""},
+                {""id"":5,""inbox_url"":{""href"":""" + Chat + @"""}},
+                {""id"":6,""inbox_url"":null}]}";
+            var tasks = (await hud.ReadAsync()).Todos;
+            Check(tasks.Count == 6 && fake.Calls == 1, "links require no secondary lookup");
+            Check(tasks[0].Url == Chat && tasks[0].Due == "", "accepted task without deadline");
+            Check(tasks[1].Done && tasks[1].Url == ThreadLink, "completed task keeps thread position");
+            for (int i = 2; i < tasks.Count; ++i)
+                Check(tasks[i].Id == i+1 && tasks[i].Url == "", "bad optional link preserves task");
         }
     }
 
@@ -199,7 +219,9 @@ static class HudTests
     {
         await CheckSessionTitles();
         await CheckClaudeFocus();
-        CheckLinks();
+        CheckLinks(new InboxItem());
+        CheckLinks(new Todo());
+        await CheckTodoLinks();
         await CheckOriginal();
         var fake = new Fake();
         string launched = null;

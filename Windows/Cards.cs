@@ -255,23 +255,54 @@ namespace ClawdIsland
             }
             var block=new StackPanel();
             block.Children.Add(title);
-            block.Children.Add(meta);
-            var contents=Columns(mark,block,null);
-            contents.Margin=new Thickness(11,8,7,9);
-            var toggle=ButtonFor(contents,(t.Done?"恢复":"完成")+" · "+t.Title,
-                ()=>Act(()=>hud.ToggleAsync(t.Id)),Brushes.Transparent,13,p.GreyTint);
+            var linked=!String.IsNullOrEmpty(t.Url);
+            var options=new List<Tuple<string,Action>>();
+            var toggleLabel=(t.Done?"恢复":"完成")+" · "+t.Title;
+            Action toggle=()=>Act(()=>hud.ToggleAsync(t.Id));
+            FrameworkElement left=null;
+            Button body;
+            if (linked)
+            {
+                // The check circle and the link must be separate hit targets.
+                // Use the whole title area for the link, as on a pending card.
+                mark.Margin=new Thickness(11,8,10,8);
+                left=ButtonFor(mark,toggleLabel,toggle,Brushes.Transparent,12,p.GreyTint);
+                AutomationProperties.SetAutomationId(left,"todo-toggle");
+                title.TextWrapping=TextWrapping.Wrap;
+                title.LineHeight=21;
+                title.MaxHeight=42;
+                var link=Row(Art.Icon("plane",p.Blue,13,2.2),Space(4),
+                    Text("飞书原文",12,p.Blue,true),Space(2),Art.Icon("go",p.Blue,12,2.4));
+                link.Margin=new Thickness(6,3,0,0);
+                block.Children.Add(Columns(null,meta,link));
+                block.Margin=new Thickness(0,8,7,9);
+                body=ButtonFor(block,"定位飞书原消息 · "+t.Title,()=>JumpToTask(t,false),
+                    Brushes.Transparent,9,p.BlueTint);
+                AutomationProperties.SetAutomationId(body,"todo-feishu");
+                options.Add(Choice("定位到飞书原消息",()=>JumpToTask(t,false)));
+                options.Add(Choice("在浏览器中打开原文",()=>JumpToTask(t,true)));
+                options.Add(Choice("复制飞书原文链接",()=>CopyOriginalLink(t)));
+            }
+            else
+            {
+                block.Children.Add(meta);
+                var contents=Columns(mark,block,null);
+                contents.Margin=new Thickness(11,8,7,9);
+                body=ButtonFor(contents,toggleLabel,toggle,Brushes.Transparent,13,p.GreyTint);
+            }
             var focus=Tool("timer",focusId==t.Id?"结束专注":"开始 25 分钟专注",
                            ()=>FocusTask(t),focusId==t.Id?p.Orange:p.Secondary,17);
             focus.Margin=new Thickness(4,0,7,0);
-            var card=Box(Columns(null,toggle,t.Done?null:focus),p.Card,14);
+            var card=Box(Columns(left,body,t.Done?null:focus),p.Card,14);
             card.BorderBrush=focusId==t.Id?p.Emphasis:p.Line;
             card.BorderThickness=new Thickness(1);
             card.Margin=new Thickness(0,0,0,7);
-            Popup(card,Choice("删除待办…",delegate {
+            options.Add(Choice("删除待办…",delegate {
                 if (MessageBox.Show(this,"确定要删除这条待办吗？\n\n"+t.Title,"Clawd Island",
                     MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
                     Act(()=>hud.DeleteAsync(t.Id),()=>{ if(focusId==t.Id) focusId=0; });
             }));
+            Popup(card,options.ToArray());
             return card;
         }
 

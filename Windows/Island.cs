@@ -97,8 +97,8 @@ namespace ClawdIsland
         {
             return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt})
                 .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt}))
-              && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState})
-                .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}))
+              && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState,t.Url})
+                .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState,t.Url}))
               && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url})
                 .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url}));
         }

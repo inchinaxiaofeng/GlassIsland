@@ -47,7 +47,19 @@ namespace ClawdIsland
             else Notice(web ? "无法打开浏览器，可复制链接重试" : "未能启动飞书，请用浏览器打开");
         }
 
-        void CopyOriginalLink(InboxItem item)
+        void JumpToTask(Todo task, bool web)
+        {
+            if (!state.Todos.Any(t=>t.Id==task.Id && t.Url==task.Url) || String.IsNullOrEmpty(task.Url))
+            {
+                Notice("待办来源已变化，请重新选择");
+                return;
+            }
+            // An accepted item is no longer eligible for the inbox preview API.
+            if ((!web && task.OpenOriginal(false)) || task.OpenOriginal(true)) Collapse();
+            else Notice("无法打开飞书原文，可右键复制链接");
+        }
+
+        void CopyOriginalLink(FeishuSource item)
         {
             if (String.IsNullOrEmpty(item.Url)) return;
             try { Clipboard.SetText(item.Url); Notice("已复制飞书原文链接"); }

@@ -94,7 +94,65 @@ namespace ClawdIsland
             view.Capture(dir,"empty");
             view.CheckTitles(dir,now);
             view.CheckAgents(dir,now);
+            view.CheckTodoSources(dir);
             view.hud.Dispose();
+        }
+
+        void CheckTodoSources(string dir)
+        {
+            mailEnabled=mailChecked=expanded=showTodos=true;
+            showMail=editing=false;
+            state=new Snapshot();
+            state.Todos.Add(new Todo {Id=1,Title="核对新版客户端的验收清单",Priority="P1",
+                Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=15"});
+            state.Todos.Add(new Todo {Id=2,Title="提交发布前的回归测试结果",Priority="P0",
+                Due="2026-12-28 12:00",Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=24"});
+            state.Todos.Add(new Todo {Id=3,Title="整理设计评审记录",Priority="P2",Due="16:30"});
+            state.Todos.Add(new Todo {Id=4,Title="确认桌面端联调时间",Priority="P1",Done=true,
+                Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=42"});
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                Capture(dir,mode+"-todo-sources");
+                foreach (var item in state.Todos) VerifyTodoTargets(item);
+            }
+            var first=state.Todos[0];
+            first.Title="核对桌面端发布清单，覆盖长标题、原文定位、时间显示及测试环境的验收条件";
+            first.Due="2026-12-28 12:00";
+            first.DueState="overdue";
+            VerifyTodoTargets(first);
+            Capture(dir,"long-todo-source");
+            var before=new Snapshot();
+            before.Todos.Add(new Todo {Id=1,Title="示例"});
+            var after=new Snapshot();
+            after.Todos.Add(new Todo {Id=1,Title="示例",Url=first.Url});
+            if (Same(before,after)) throw new Exception("A changed task link must refresh the UI");
+            Console.WriteLine("Passed Feishu todo navigation, completion and focus hit tests.");
+        }
+
+        void VerifyTodoTargets(Todo item)
+        {
+            var card=TodoCard(item);
+            card.Measure(new Size(340,Double.PositiveInfinity));
+            card.Arrange(new Rect(0,0,340,card.DesiredSize.Height));
+            card.UpdateLayout();
+            var children=VisualChildren(card).ToList();
+            var actions=children.OfType<Button>().ToList();
+            bool linked=!String.IsNullOrEmpty(item.Url);
+            if (actions.Count!=(linked?2:1)+(item.Done?0:1))
+                throw new Exception("Unexpected todo actions");
+            var toggle=actions[0];
+            var title=children.OfType<TextBlock>().Single(t=>t.Text==item.Title);
+            AssertTarget(card,toggle,new Point(21,card.ActualHeight/2));
+            AssertTarget(card,linked?actions[1]:toggle,title.TranslatePoint(new Point(8,8),card));
+            if (linked)
+            {
+                var link=children.OfType<TextBlock>().Single(t=>t.Text=="飞书原文");
+                if (AutomationProperties.GetAutomationId(actions[1])!="todo-feishu" || link.ActualWidth<44)
+                    throw new Exception("Missing task source link");
+                AssertTarget(card,actions[1],link.TranslatePoint(new Point(12,7),card));
+            }
+            if (!item.Done) AssertTarget(card,actions.Last(),new Point(316,card.ActualHeight/2));
         }
 
         void CheckAgents(string dir,double now)

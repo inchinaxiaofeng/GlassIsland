@@ -79,7 +79,7 @@ namespace ClawdIsland
         }
     }
 
-    public sealed class Todo
+    public sealed class Todo : FeishuSource
     {
         public int Id { get; set; }
         public string Title { get; set; }
@@ -90,7 +90,21 @@ namespace ClawdIsland
         public bool Daily { get; set; }
     }
 
-    public sealed class InboxItem
+    public sealed class InboxItem : FeishuSource
+    {
+        public string Source { get; set; }
+        public string Version { get; set; }
+        public string Title { get; set; }
+        public string Level { get; set; }
+        public string Project { get; set; }
+        public string Note { get; set; }
+        public string Due { get; set; }
+        public string Previous { get; set; }
+    }
+
+    // Suggestions and accepted tasks share only the optional navigation link.
+    // Reviewing or fetching a preview still requires an InboxItem and its version.
+    public abstract class FeishuSource
     {
         // Match the two canonical Feishu URLs emitted by inbox/desk.py. Check
         // the raw string, before any URI or shell normalization can occur.
@@ -100,14 +114,6 @@ namespace ClawdIsland
             @"&openchatid=\1&openthreadid=\2&thread_position=[0-9]+)\z", RegexOptions.CultureInvariant);
         string url = "";
 
-        public string Source { get; set; }
-        public string Version { get; set; }
-        public string Title { get; set; }
-        public string Level { get; set; }
-        public string Project { get; set; }
-        public string Note { get; set; }
-        public string Due { get; set; }
-        public string Previous { get; set; }
         public string Url
         {
             get { return url; }
@@ -280,6 +286,7 @@ namespace ClawdIsland
             public string priority { get; set; }
             public string due_time { get; set; }
             public string inbox_due { get; set; }
+            public object inbox_url { get; set; }
             public string due_state { get; set; }
             public string status { get; set; }
             public int is_daily { get; set; }
@@ -313,7 +320,7 @@ namespace ClawdIsland
                     snapshot.Todos.Add(new Todo {
                         Id = row.id, Title = row.title ?? "", Priority = row.priority ?? "P1",
                         Due = String.IsNullOrWhiteSpace(row.inbox_due) ? row.due_time ?? "" : row.inbox_due,
-                        DueState = row.due_state ?? "",
+                        DueState = row.due_state ?? "", Url = row.inbox_url as string,
                         Done = row.status == "done", Daily = row.is_daily != 0
                     });
             // Older HUDs have no inbox. Never offer a mutation without both
