@@ -28,8 +28,8 @@ Invoke-IslandCompiler ($refs + $win + @('/main:ClawdIsland.Program',"/out:$app")
 Invoke-IslandCompiler ($win + @("/out:$setup") + $installer)
 
 if ($Test) {
-    foreach ($name in 'Hud','Placement') {
-        $unit = if ($name -eq 'Placement') { 'Desktop' } else { $name }
+    foreach ($name in 'Hud','Placement','Mail') {
+        $unit = if ($name -eq 'Placement') { 'Desktop' } elseif ($name -eq 'Mail') { 'AgentMailStore' } else { $name }
         $exe = Join-Path $out "$($name)Tests.exe"
         Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\$unit.cs","$PSScriptRoot\Tests\$($name)Tests.cs"))
         & $exe

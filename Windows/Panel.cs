@@ -168,27 +168,45 @@ namespace ClawdIsland
                 bar.Children.Add(Space(7));
                 bar.Children.Add(timer);
             }
+            FrameworkElement mailBadge=null;
+            if (mailEnabled)
+            {
+                bar.Children.Add(Space(5));
+                bar.Children.Add(new Border { Width=1,Height=15,Background=p.Line });
+                bar.Children.Add(Space(5));
+                mailBadge=MailBadge();
+                bar.Children.Add(mailBadge);
+            }
             var handle=Box(bar,Brushes.Transparent,19);
             AutomationProperties.SetName(handle,"Clawd Island，单击展开，拖动定位");
-            Handle(handle,point=>Expand(taskBadge!=null && point.X>=taskBadge.TranslatePoint(new Point(),handle).X));
-            Popup(handle,Choice("查看会话",()=>Expand(false)),Choice("查看待办",()=>Expand(true)),
-                Choice("日报中心",()=>OpenPage(true)),Choice("回到屏幕顶部",()=>desktop.Reset()),
-                Choice("退出灵动岛",Close));
+            Handle(handle,point=>{
+                if (mailBadge!=null && point.X>=mailBadge.TranslatePoint(new Point(),handle).X-5)
+                    ExpandMail();
+                else Expand(taskBadge!=null && point.X>=taskBadge.TranslatePoint(new Point(),handle).X);
+            });
+            var options=new List<Tuple<string,Action>> {
+                Choice("查看会话",()=>Expand(false)),Choice("查看待办",()=>Expand(true)) };
+            if (mailEnabled) options.Add(Choice("查看 Agent Mail",ExpandMail));
+            options.Add(Choice("日报中心",()=>OpenPage(true)));
+            options.Add(Choice("回到屏幕顶部",()=>desktop.Reset()));
+            options.Add(Choice("退出灵动岛",Close));
+            Popup(handle,options.ToArray());
             return handle;
         }
 
         FrameworkElement Header()
         {
             var p=palette;
-            var title=Box(Columns(Row(Art.Mark(22), Space(7)),Text("Clawd Studio Kit",14,p.Ink,true),null),
-                          Brushes.Transparent,4);
+            var logo=showMail ? Art.Icon("mail",p.Green,21,2.3) : Art.Mark(22);
+            string name=showMail?"Agent Mail":mailEnabled && !wide?"Clawd Kit":"Clawd Studio Kit";
+            var title=Box(Columns(Row(logo, Space(7)),Text(name,14,p.Ink,true),null),Brushes.Transparent,4);
             title.Height=32;
             title.ToolTip="单击收起，拖动可移动";
             Handle(title,point=>Collapse());
             Func<bool,Button> tab = todos => {
                 int count=todos ? state.Todos.Count(t=>!t.Done) : state.Sessions.Count;
                 string label=(todos?"待办":"会话")+(online ? " "+Number(count) : "");
-                bool selected=todos==showTodos;
+                bool selected=!showMail && todos==showTodos;
                 var text=Text(label,12.5,selected?p.Ink:p.Secondary,true);
                 text.Margin=new Thickness(10,4,10,5);
                 FrameworkElement contents=text;
@@ -201,7 +219,16 @@ namespace ClawdIsland
                 }
                 return ButtonFor(contents,label,()=>{ editing=false; Expand(todos); },selected ? p.Selection : Brushes.Transparent,10);
             };
-            var tabs=Box(Row(tab(false),tab(true)),p.GreyTint,12);
+            var choices=Row(tab(false),tab(true));
+            if (mailEnabled)
+            {
+                var label=Text("邮件"+(MailUnread>0?" "+Number(MailUnread):""),12.5,
+                    showMail || MailUnread>0?p.Green:p.Secondary,true);
+                label.Margin=new Thickness(9,4,9,5);
+                choices.Children.Add(ButtonFor(label,"Agent Mail  Ctrl+3",ExpandMail,
+                    showMail?p.Selection:Brushes.Transparent,10));
+            }
+            var tabs=Box(choices,p.GreyTint,12);
             tabs.Padding=new Thickness(2);
             var tools=Row(tabs,Space(5),Tool("up","收起  Esc",Collapse,p.Secondary,16));
             return Columns(null,title,tools);
@@ -264,6 +291,11 @@ namespace ClawdIsland
                 alert.Margin=new Thickness(5,0,5,8);
                 alert.ToolTip=message;
                 panel.Children.Add(alert);
+            }
+            if (showMail)
+            {
+                AddMailPanel(panel,maxHeight);
+                return panel;
             }
             if (originalItem!=null)
             {

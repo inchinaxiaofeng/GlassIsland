@@ -1,4 +1,4 @@
-# Clawd Island 1.2 for Windows
+# Clawd Island 1.3 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -12,7 +12,7 @@
   <img src="Previews/light-inbox.png" width="390" alt="浅色飞书待确认事项和今日待办" align="top">
 </p>
 
-以上预览使用模拟数据。Windows 版暂未集成 macOS 的 Agent Mail Float 和 Relay。
+本页界面预览均使用模拟数据。Windows 版支持本机 Agent Mail 邮箱，暂未集成 Relay。
 
 ## 安装
 
@@ -35,12 +35,30 @@
 | 单击任务旁的计时器 | 启动 25 分钟专注。到时向 Kit 记录一次，提前结束、退出或升级会丢弃未完成的计时 |
 | 拖动胶囊或面板标题 | 贴近屏幕边缘时吸附，自动记住位置 |
 | 单击标题或按 Esc | 收起面板。编辑中按一次 Esc 先关闭表单 |
-| Tab 或 Ctrl+1 / Ctrl+2 | 非编辑状态下切换会话和待办 |
+| Tab / Shift+Tab | 在会话、待办和已连接的邮件页之间切换。详情页和编辑器中保留表单导航 |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | 切换到会话、待办或已连接的邮箱 |
 | 右键系统托盘图标 | 切换外观、复位位置、打开网页面板、查看日报或退出 |
 
 灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。项目名匹配依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。终端命令只在用户选择时复制，不会被自动执行。
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
+
+## Agent Mail
+
+<img src="Previews/dark-mail-bar.png" width="307" alt="右侧绿色信封显示两封未读邮件">
+
+<p>
+  <img src="Previews/light-mail.png" width="390" alt="按对话合并的 Agent Mail 列表" align="top">
+  <img src="Previews/dark-mail-thread.png" width="390" alt="按时间排列的邮件详情" align="top">
+</p>
+
+单击胶囊最右侧的绿色信封，或展开后按 Ctrl+3。默认展示「全部通信」，包括 Agent 之间的往来。「收件箱」只显示发给 `human` 的对话。「未读」按 `human` 的已读、确认和归档状态筛选。列表按对话合并，信封数字按未读邮件计数。点击一行查看对话，按 Esc 返回。每次最多读取同一对话 100 封，每封最多显示约 1.6 万字。
+
+灵动岛每 5 秒检查一次本机邮箱。初次连接不会提醒旧邮件。新收到的个人未读邮件触发 Windows 通知，只显示数量。邮件按纯文本展示，预览不会写已读标记、确认收件、回复、同步或执行任务。需要处理邮件时，点「邮件工作台」打开同一邮箱的 [本机网页](http://127.0.0.1:8765/)。网页未启动时仍可在岛内查看。
+
+### 连接已有邮箱
+
+在 `%USERPROFILE%\.config\clawd-studio\island-mail.txt` 中单独写入已有 Agent Mail 内部邮箱根目录的绝对路径，保存为 UTF-8，退出并重新启动灵动岛。该目录应包含 `.agent_mail.json` 和 `messages`。只使用本机固定磁盘上的内部邮箱，不能指定团队邮箱、外部邮箱或链接目录。未配置时隐藏邮件入口。移走该路径文件并重启即可断开，不影响邮箱或已有接收进程。
 
 ## Claude Code 和飞书
 
@@ -73,4 +91,4 @@
 .\.build\ClawdIsland-Setup.exe
 ```
 
-默认生成 `.build\ClawdIsland.exe` 和 `.build\ClawdIsland-Setup.exe`，可用 `-OutputDirectory` 指定输出目录。省略 `-Test` 只编译。离线测试使用模拟 HUD，校验会话跳转、待办请求、位置保存及不同屏幕和 DPI 的边界，在测试目录验证安装、更新和卸载，并将界面预览写入 `.build\previews`。测试不修改真实待办或开始菜单。
+默认生成 `.build\ClawdIsland.exe` 和 `.build\ClawdIsland-Setup.exe`，可用 `-OutputDirectory` 指定输出目录。省略 `-Test` 只编译。离线测试使用模拟 HUD 和临时邮箱，校验会话跳转、待办请求、邮件只读访问、未读计数、位置保存及不同屏幕和 DPI 的边界，在测试目录验证安装、更新和卸载，并将界面预览写入 `.build\previews`。测试不修改真实邮箱、待办或开始菜单。

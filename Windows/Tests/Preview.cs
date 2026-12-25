@@ -80,6 +80,7 @@ namespace ClawdIsland
             view.Capture(dir,"inbox-scroll");
             view.inboxOpen=false;
             view.Capture(dir,"inbox-folded");
+            view.CheckMail(dir);
             view.expanded=view.showTodos=view.editing=false;
             view.online=false;
             view.Capture(dir,"offline");
@@ -89,6 +90,64 @@ namespace ClawdIsland
             view.expanded=true;
             view.Capture(dir,"empty");
             view.hud.Dispose();
+        }
+
+        void CheckMail(string dir)
+        {
+            var sent=new MailItem {Id="1",ThreadId="1",Subject="灵动岛 · 交互验收",From="cc",To="codex",
+                Body="请一起核对浅色和深色界面，尤其是收起后的未读提示。",CreatedAt=DateTime.Today.AddHours(9).ToString("o")};
+            var response=new MailItem {Id="2",ThreadId="1",Subject=sent.Subject,From="codex",To="cc",
+                Body="已检查两种外观。邮箱即使没有未读邮件，也会保留信封入口。",CreatedAt=DateTime.Today.AddHours(9.4).ToString("o")};
+            var note=new MailItem {Id="3",ThreadId="2",Subject="补充布局测试用例",From="agy",To="codex",
+                CreatedAt=DateTime.Today.AddHours(10.25).ToString("o")};
+            var incoming=new MailItem {Id="4",ThreadId="1",Subject=sent.Subject,From="cc",To="human",
+                Incoming=true,Body="两套外观都已验证。请确认新版邮件面板是否满足要求。",CreatedAt=DateTime.Today.AddHours(11.5).ToString("o")};
+            var other=new MailItem {Id="5",ThreadId="3",Subject="Windows 安装包已完成回归测试",From="codex",To="human",
+                Incoming=true,CreatedAt=DateTime.Today.AddHours(11.75).ToString("o")};
+            mailEnabled=mailChecked=true;
+            mail=new MailSnapshot { Messages={other,incoming,note,response,sent},Unread={"5","4"} };
+            var prior=new MailSnapshot {Messages={note,response,sent}};
+            var changed=new MailSnapshot {Messages={other,incoming,note,response,sent},Unread={"5"}};
+            if (SameMail(mail,changed) || !SameMail(mail,mail) || Arrivals(null,mail)!=0 ||
+                !ThreadChanged(prior,mail,sent) || ThreadChanged(prior,mail,note) ||
+                Arrivals(prior,mail)!=2 || Arrivals(changed,mail)!=0 || Arrivals(mail,mail)!=0)
+                throw new Exception("Mail arrival or initial baseline mismatch");
+            foreach (var mode in new [] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                expanded=showTodos=showMail=editing=false;
+                Capture(dir,mode+"-mail-bar");
+                expanded=showMail=true;
+                mailView=MailView.All;
+                var allRows=new StackPanel();
+                MailRows(allRows);
+                if (allRows.Children.Count!=3) throw new Exception("Threads were not grouped");
+                mailView=MailView.Inbox;
+                var inboxRows=new StackPanel();
+                MailRows(inboxRows);
+                if (inboxRows.Children.Count!=2) throw new Exception("Inbox includes agent-only conversations");
+                mailView=MailView.All;
+                var list=PreviewFrame();
+                Capture(dir,mode+"-mail",list);
+                mailSelection=incoming;
+                conversation=new System.Collections.Generic.List<MailItem>{ sent,response,incoming };
+                var thread=PreviewFrame();
+                Capture(dir,mode+"-mail-thread",thread);
+                var pair=Row(list,thread);
+                list.VerticalAlignment=thread.VerticalAlignment=VerticalAlignment.Top;
+                Capture(dir,mode+"-mail-overview",pair);
+                ClearThread();
+                if (conversation!=null || mailSelection!=null) throw new Exception("Mail data retained");
+            }
+            mail=prior;
+            expanded=showMail=false;
+            Capture(dir,"mail-zero");
+            expanded=showMail=true;
+            mailView=MailView.Unread;
+            Capture(dir,"mail-empty");
+            mail=null;
+            Capture(dir,"mail-disconnected");
+            mailEnabled=showMail=false;
         }
 
         // Verify hit testing on the real template without opening Feishu or

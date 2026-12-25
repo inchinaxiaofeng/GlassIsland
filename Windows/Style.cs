@@ -62,6 +62,8 @@ namespace ClawdIsland
         }
 
         static readonly Dictionary<string,string> Paths = new Dictionary<string,string> {
+            {"mail","M4,4 H20 Q22,4 22,6 V18 Q22,20 20,20 H4 Q2,20 2,18 V6 Q2,4 4,4 Z M3,6 L11,12 Q12,13 13,12 L21,6"},
+            {"next","M9,5 L16,12 L9,19"},
             {"tray","M2,13 L6,5 Q6.5,4 8,4 H16 Q17.5,4 18,5 L22,13 V18 Q22,20 20,20 H4 Q2,20 2,18 Z M2,13 H8 Q8,16 12,16 Q16,16 16,13 H22"},
             {"list","M12,6 H22 M12,17 H22 M2,6 A3.4,3.4 0 1 1 8.8,6 A3.4,3.4 0 1 1 2,6 M2,17 A3.4,3.4 0 1 1 8.8,17 A3.4,3.4 0 1 1 2,17 M4,6 L5,7 7,5"},
             {"chat","M3,7 Q3,3 7,3 H17 Q21,3 21,7 V14 Q21,18 17,18 H11 L6,22 V18 Q3,18 3,14 Z"},
