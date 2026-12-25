@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using Microsoft.Win32;
 
@@ -133,12 +134,12 @@ namespace ClawdIsland
         public Palette(bool dark)
         {
             Dark=dark;
-            Ink=Color("20232C","F8F9FC");
-            Secondary=Color("535966","C8CBD2");
-            Muted=Color("737B88","A1A7B1");
+            Ink=Color("151C29","FAFBFF");
+            Secondary=Color("424B5D","DCE1EB");
+            Muted=Color("586479","BBC3D1");
             Line=Color("1D323747","27FFFFFF");
             Emphasis=Art.Brush("EF5E2F");
-            Card=Color("B2FFFFFF","16FFFFFF");
+            Card=Color("76FFFFFF","19FFFFFF");
             Hover=Color("F9FFFFFF","28FFFFFF");
             Selection=Color("FFFFFFFF","34FFFFFF");
             Field=Color("FFFDFEFF","860F1015");
@@ -151,11 +152,59 @@ namespace ClawdIsland
             GreyTint=Color("10080B16","14FFFFFF");
             Blue=Color("205FBC","8EC0FF");
             BlueTint=Color("183777EA","23518DEE");
-            // An opaque-enough base keeps text legible even above busy editors.
-            Glass = dark ? Art.Vertical("FA363840","FA24262D","FA202128") :
-                Art.Vertical("FAFAFCFF","F4EDF1F7","F7E6EBF2");
-            Rim = dark ? Art.Vertical("A0FFFFFF","2AFFFFFF","36FFFFFF","68FFFFFF") :
-                Art.Vertical("FFFFFFFF","C9FFFFFF","5A8A96A8","FCFFFFFF");
+            // The glass alone transmits the desktop. Do not change the opacity
+            // of the window, text, controls or the caller's agent colors.
+            Glass = dark ? Art.Vertical("D2242937","CF151B27","D21A1F2D","CE242C3B") :
+                Art.Vertical("D8F7FBFF","CEF0F5FB","D2EAF0F9","D7F6F9FF");
+            Rim = dark ? Art.Vertical("DDF7FCFF","44D8EDFF","26CCDCFF","68E1F3FF") :
+                Art.Vertical("FFFFFFFF","DCF8FCFF","78A0B4CA","FCFFFFFF");
+        }
+
+        internal Grid GlassSurface(bool expanded)
+        {
+            double radius=expanded ? 27 : 19;
+            var result=new Grid { IsHitTestVisible=false };
+            var fill=expanded ? Glass : Dark ?
+                Art.Vertical("C43D4659","BB19202F","C8141925","BB313B4E") :
+                Art.Vertical("DBFBFDFF","BBDDE9F6","C1D9E3F1","D5F8FBFF");
+            if (SystemParameters.HighContrast) fill=Color("FFFAFCFF","FF181C25");
+            var baseLayer=new Border {
+                CornerRadius=new CornerRadius(radius), BorderThickness=new Thickness(1),
+                BorderBrush=Rim, Background=fill
+            };
+            result.Children.Add(baseLayer);
+            if (SystemParameters.HighContrast) return result;
+            baseLayer.Effect=new DropShadowEffect { BlurRadius=13,ShadowDepth=2,Direction=270,
+                Opacity=Dark ? .29 : .20, Color=Art.Brush("080F1D").Color };
+            // A soft diagonal reflection and a narrow inner bevel follow the
+            // entire silhouette, including while the capsule unfolds.
+            var shine=new LinearGradientBrush { StartPoint=new Point(0,0),EndPoint=new Point(1,.76) };
+            shine.GradientStops.Add(new GradientStop(Art.Brush(Dark?"2FFFFFFF":"78FFFFFF").Color,0));
+            shine.GradientStops.Add(new GradientStop(Art.Brush(Dark?"07CDDEFF":"23FFFFFF").Color,.34));
+            shine.GradientStops.Add(new GradientStop(Art.Brush("00FFFFFF").Color,.52));
+            shine.GradientStops.Add(new GradientStop(Art.Brush(Dark?"14A2DFFF":"32D3EFFF").Color,1));
+            shine.Freeze();
+            result.Children.Add(new Border {
+                Margin=new Thickness(1), CornerRadius=new CornerRadius(radius-1), Background=shine,
+                BorderThickness=new Thickness(1),
+                BorderBrush=Dark ? Art.Vertical("48FFFFFF","0AFFFFFF","06000000","328DB8E0") :
+                    Art.Vertical("CBFFFFFF","1FFFFFFF","160D264B","52FFFFFF")
+            });
+            var gleam=new LinearGradientBrush(Art.Brush("00FFFFFF").Color,
+                Art.Brush("00FFFFFF").Color,new Point(0,0),new Point(1,0));
+            gleam.GradientStops.Add(new GradientStop(Art.Brush(Dark?"A8FFFFFF":"F0FFFFFF").Color,.32));
+            gleam.Freeze();
+            result.Children.Add(new Border { Background=gleam, Height=1, VerticalAlignment=VerticalAlignment.Top,
+                Margin=new Thickness(radius,1,radius,0) });
+            if (expanded)
+            {
+                result.Children.Add(new Path { Data=Geometry.Parse("M1,8 L8,1 M5,9 L9,5"),
+                    Stroke=Color("98647793","99D3E3FA"), StrokeThickness=1.2, Width=11, Height=11,
+                    StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round,
+                    HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Bottom,
+                    Margin=new Thickness(0,0,10,10) });
+            }
+            return result;
         }
         public Brush Color(string light,string dark) { return Art.Brush(Dark ? dark : light); }
     }

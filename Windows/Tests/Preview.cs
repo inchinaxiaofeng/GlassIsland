@@ -44,6 +44,9 @@ namespace ClawdIsland
                 view.Capture(dir,mode+"-tasks");
                 view.editing=true;
                 view.Capture(dir,mode+"-editor");
+                view.CheckResize(dir,mode+"-editor-resized");
+                view.editing=view.showTodos=false;
+                view.CheckResize(dir,mode+"-sessions-resized");
             }
             data.Sessions[1]=new Session { Id="claude:00000000-0000-0000-0000-00000000000b",
                 Source="claude", IsCli=true, Status="WAITING_FOR_APPROVAL", Workspace="Design",
@@ -75,6 +78,7 @@ namespace ClawdIsland
                     Text="新版灵动岛已经可以试用了。麻烦今天 14:30 前核对一下验收清单，重点看看浅色和深色模式下的会话卡片。\n\n有问题就在这里反馈，谢谢！"
                 };
                 view.Capture(dir,mode+"-original");
+                view.CheckResize(dir,mode+"-original-resized");
                 view.ClearOriginal();
             }
             data.Inbox[0].Previous="确认验收清单";
@@ -177,6 +181,18 @@ namespace ClawdIsland
             {
                 palette=new Palette(mode=="dark");
                 Capture(dir,mode+"-agents");
+                var worker=state.Sessions[0];
+                worker.BackgroundJobId="1234abcd";
+                VerifyAgent(worker,"Claude Code · BG");
+                Capture(dir,mode+"-background");
+                worker.BackgroundJobId=null;
+                for (int n=1;n<3;n++)
+                {
+                    string saved=state.Sessions[n].Status;
+                    state.Sessions[n].Status="BG_WAIT";
+                    VerifyAgent(state.Sessions[n],names[n]+" · BG");
+                    state.Sessions[n].Status=saved;
+                }
                 var colors=new HashSet<Color>();
                 var icons=new HashSet<BitmapSource>();
                 for (int i=0;i<names.Length;i++)
@@ -290,6 +306,7 @@ namespace ClawdIsland
                 mailView=MailView.All;
                 var list=PreviewFrame();
                 Capture(dir,mode+"-mail",list);
+                CheckResize(dir,mode+"-mail-resized");
                 mailSelection=incoming;
                 conversation=new System.Collections.Generic.List<MailItem>{ sent,response,incoming };
                 var thread=PreviewFrame();
@@ -342,6 +359,45 @@ namespace ClawdIsland
             while (element!=null && !(element is Button))
                 element=VisualTreeHelper.GetParent(element);
             if (element!=expected) throw new Exception("Wrong card click target at "+at);
+        }
+
+        void CheckResize(string dir,string name)
+        {
+            var small=new Size(Desktop.MinPanelWidth,Desktop.MinPanelHeight);
+            var large=new Size(622,590);
+            double previous=0;
+            foreach (Size size in new[]{small,large})
+            {
+                panelSize=size;
+                var frame=PreviewFrame();
+                Capture(dir,name+(size==small?"-small":"-large"),frame);
+                if (frame.ActualWidth!=size.Width+20 || frame.ActualHeight!=size.Height+20 ||
+                    surface.Children.OfType<System.Windows.Controls.Primitives.Thumb>().Count()!=8 ||
+                    scroll==null || scroll.ActualHeight<20 || scroll.ActualHeight<=previous ||
+                    scroll.ActualWidth<size.Width-34 || scroll.TranslatePoint(new Point(),frame).Y+scroll.ActualHeight>frame.ActualHeight-36)
+                    throw new Exception("Panel viewport did not resize "+name+" "+size+" scroll "+scroll.RenderSize);
+                previous=scroll.ActualHeight;
+                foreach (double x in new[]{2,size.Width/2,size.Width-2})
+                foreach (double y in new[]{2,size.Height/2,size.Height-2})
+                {
+                    if (x==size.Width/2 && y==size.Height/2) continue;
+                    // The preview tree is not attached to an HWND, so use the
+                    // same visual hit test as the session card checks.
+                    var result=VisualTreeHelper.HitTest(surface,new Point(x,y));
+                    DependencyObject hit=result==null ? null : result.VisualHit;
+                    while (hit!=null && !(hit is System.Windows.Controls.Primitives.Thumb))
+                        hit=VisualTreeHelper.GetParent(hit);
+                    if (hit==null) throw new Exception("Missing edge target "+x+" "+y);
+                }
+            }
+            expanded=false;
+            var compact=PreviewFrame();
+            if (compact.Height!=58 || surface.Children.OfType<System.Windows.Controls.Primitives.Thumb>().Any())
+                throw new Exception("Manual size or grips leaked into capsule");
+            expanded=true;
+            if (PreviewFrame().Width!=large.Width+20) throw new Exception("Reopening lost the manual size");
+            ResetPanelSize();
+            if (!panelSize.IsEmpty || Width!=410) throw new Exception("Default width not restored");
         }
 
         void Capture(string dir,string name)

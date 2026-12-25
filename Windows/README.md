@@ -1,6 +1,6 @@
-# Clawd Island 1.7 for Windows
+# Clawd Island 1.8 for Windows
 
-在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
+在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。胶囊与展开面板均使用半透明玻璃底色、柔和反光和内沿高光，文字和按钮保持清晰。支持浅色和深色外观，系统高对比度模式使用实色底。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Previews/dark-bar.png">
@@ -20,7 +20,7 @@
 2. 双击本地构建的 `ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包未签名，Windows 可能提示未知发布者。请核对来源，也可以按下文从源码构建。
 3. 从开始菜单搜索 **Clawd Island** 即可再次打开。重复启动会展开已有窗口。安装器不要求管理员权限，不添加开机启动项，也不更改 Kit 的 Hooks 和日报计划。
 
-程序安装到 `%LOCALAPPDATA%\ClawdStudio\Island\ClawdIsland.exe`。位置和外观分别保存在 `%USERPROFILE%\.config\clawd-studio\island-position.txt` 和 `island-theme.txt`。
+程序安装到 `%LOCALAPPDATA%\ClawdStudio\Island\ClawdIsland.exe`。在 `%USERPROFILE%\.config\clawd-studio` 下，`island-position.txt` 保存位置，`island-size.txt` 保存展开尺寸，`island-theme.txt` 保存外观。
 
 ## 使用
 
@@ -28,14 +28,16 @@
 | --- | --- |
 | 单击左侧或中部 | 展开会话，待回复或待批准的会话优先展示 |
 | 单击右侧的列表图标 | 直接查看待办 |
-| 单击会话 | Claude Code 切回原终端，Codex 桌面会话优先使用会话链接，其他桌面会话交给 Kit 查找项目窗口 |
-| 右键会话 | 标为已读、复制恢复命令，或在原目录恢复已退出的 Claude Code 会话 |
+| 单击会话 | 切回 Claude Code、Codex 或 Antigravity 的 CLI 终端，连接 Claude 后台任务，或打开对应的桌面会话 |
+| 右键会话 | 标为已读、复制连接或恢复命令，或在原目录恢复已退出的命令行会话 |
 | 添加任务 | 可在末尾写入时间，如「提交设计稿 16:30」，可切换 P0、P1、P2 和每天重复 |
 | 单击任务左侧圆圈 | 完成或恢复待办。普通待办也可以单击标题切换状态 |
 | 单击带「飞书原文」的待办标题 | 定位到飞书原消息，保持待办状态 |
 | 右键任务 | 可确认后删除，飞书待办还提供打开、复制原文链接等选项 |
 | 单击任务旁的计时器 | 启动 25 分钟专注。到时向 Kit 记录一次，提前结束、退出或升级会丢弃未完成的计时 |
 | 拖动胶囊或面板标题 | 贴近屏幕边缘时吸附，自动记住位置 |
+| 拖动展开面板的四边或四角 | 单独调整宽高，右下角双斜线标示缩放位置。切换标签、折叠或重启后保留尺寸 |
+| 双击边缘或角落 | 恢复自动大小。也可使用右下角还原按钮或右键胶囊选择「恢复面板自动大小」 |
 | 单击标题或按 Esc | 收起面板。编辑中按一次 Esc 先关闭表单 |
 | Tab / Shift+Tab | 在会话、待办和已连接的邮件页之间切换。详情页和编辑器中保留表单导航 |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | 切换到会话、待办或已连接的邮箱 |
@@ -88,9 +90,17 @@
 
 需要支持 Claude Code 的 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support)。安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。
 
+### Codex 和 Antigravity
+
+- 单击命令行卡片时，灵动岛用 Windows Restart Manager 查询对应会话锁文件的占用者，核对进程、启动时间和 Windows 会话，再尝试聚焦终端。仅查询，不停止或重启进程。残留锁文件不表示客户端在运行。
+- Codex 无法定位终端时，尝试通过 `codex://threads/<会话编号>` 打开同一对话。Antigravity 桌面会话沿用 Kit 的项目窗口切换，不保证定位到具体标签页。
+- 原 CLI 已退出时，右键选择「打开终端，已退出时恢复会话」。分别使用本机商店版 Codex 的 `codex resume <会话编号>` 和 `%LOCALAPPDATA%\agy\bin\agy.exe --conversation <会话编号>`。进程归属不明确时请手动确认。右键也可复制恢复命令。
+- Codex 和 Antigravity 的 **BG** 表示面板报告的后台等待状态。点击时仍按会话编号定位，两个客户端不使用 Claude 的 `attach` 命令。
+
 ### 切回 Claude Code 终端
 
-- 单击 Claude Code 卡片，灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。原终端最小化时会尝试还原。
+- 灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。单击 **Claude Code · CLI** 交互会话时，原终端最小化会尝试还原。
+- **Claude Code · BG** 表示仍有后台进程的任务。「已完成」表示当前一轮已结束，仍可以单击连接。灵动岛核对本机进程记录和 `jobs/<任务编号>/state.json` 中的会话编号后，在新终端运行 `claude attach <任务编号>`。也可右键选择「复制连接命令」。如连接失败，请在终端运行 `claude agents` 查看任务状态。
 - 支持传统控制台及 Windows Terminal。对于 Windows Terminal，会在对应窗口中查找标题唯一匹配的标签页。标签重名、标题被自定义、分屏或系统限制前台切换时，可能需要手动选中。该功能不模拟键盘输入，也不代为批准权限请求。WSL 和编辑器内置终端没有独立的 Windows 控制台时，请手动切换。
 - 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。
 

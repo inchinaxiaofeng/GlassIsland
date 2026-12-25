@@ -36,7 +36,7 @@ if ($Test) {
         $exe = Join-Path $out "$($name)Tests.exe"
         $parts = @("$PSScriptRoot\$unit.cs")
         if ($name -eq 'Hud') { $parts += "$PSScriptRoot\ClaudeTerminal.cs" }
-        if ($name -in 'Hud','ClaudeTerminal') { $parts += "$PSScriptRoot\ClaudeResume.cs" }
+        if ($name -in 'Hud','ClaudeTerminal') { $parts += @("$PSScriptRoot\ClaudeResume.cs","$PSScriptRoot\AgentTerminal.cs") }
         Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\Tests\$($name)Tests.cs") + $parts)
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "$name tests failed." }

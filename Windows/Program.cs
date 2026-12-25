@@ -11,7 +11,7 @@ using Drawing = System.Drawing;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: System.Reflection.AssemblyTitle("Clawd Island")]
 [assembly: System.Reflection.AssemblyProduct("Glass Island for Windows")]
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
 
 namespace ClawdIsland
 {

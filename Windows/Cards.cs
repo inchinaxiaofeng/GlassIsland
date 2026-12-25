@@ -45,7 +45,7 @@ namespace ClawdIsland
             bool active=Active(s), done=s.Status=="DONE", waiting=Waiting(s), error=s.Status=="ERROR";
             Brush accent=waiting ? p.Amber : active ? p.Orange : done ? p.Green : error ? p.Red : p.Secondary;
             var agent=AgentStyle.For(s.Source);
-            var name=agent.Name+(s.IsCli ? " · CLI" : "");
+            var name=agent.Name+(s.IsBackground ? " · BG" : s.IsCli ? " · CLI" : "");
             string project=Session.ProjectLabel(s.Workspace);
             var projectText=Text(project,12.5,p.Secondary);
             projectText.Margin=new Thickness(8,0,4,0);
@@ -93,7 +93,11 @@ namespace ClawdIsland
             string details=(s.SummarizedTitle?"会话目标 · ":"")+s.Title+"\n"+name+
                 (project.Length>0?" · "+project:"")+
                 (String.IsNullOrWhiteSpace(s.Preview)?"":"\n最近要求 · "+s.Preview);
-            if (claude) details+="\n单击切回原终端，已退出时可右键恢复会话";
+            if (s.HasClaudeJob) details+="\n单击在新终端连接后台会话 · "+s.BackgroundJobId;
+            else if (claude || s.HasClientTerminal)
+                details+=s.Source=="codex" ? "\n单击切回原终端或打开对应的 Codex 对话，右键可恢复" :
+                    "\n单击切回原终端，已退出时可右键恢复会话";
+            else if (s.Source=="codex" && s.CanRestoreInTerminal) details+="\n单击打开 Codex 对话，右键可在终端恢复";
             else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);
             AutomationProperties.SetName(button,Status(s)+(s.Unread?" · 未读":"")+" · "+details);
@@ -101,11 +105,13 @@ namespace ClawdIsland
             button.ToolTip=new ToolTip { Content=new TextBlock {
                 Text=details,MaxWidth=380,TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface }};
             var options=new List<Tuple<string,Action>>();
-            if (claude && !String.IsNullOrEmpty(s.WorkspacePath))
+            if (s.HasClaudeJob) options.Add(Choice("连接后台会话",()=>OpenSession(s)));
+            else if ((claude || s.CanRestoreInTerminal) && !String.IsNullOrEmpty(s.WorkspacePath))
                 options.Add(Choice("打开终端，已退出时恢复会话",()=>OpenSession(s,true)));
             if (s.Unread) options.Add(Choice("标为已读",()=>Act(()=>hud.MarkReadAsync(s.Id))));
-            if (s.ResumeCommand.Length>0) options.Add(Choice("复制恢复命令",delegate {
-                try { Clipboard.SetText(s.ResumeCommand); Notice("已复制恢复命令"); }
+            string commandName=s.HasClaudeJob ? "连接命令" : "恢复命令";
+            if (s.ResumeCommand.Length>0) options.Add(Choice("复制"+commandName,delegate {
+                try { Clipboard.SetText(s.ResumeCommand); Notice("已复制"+commandName); }
                 catch (Exception) { Notice("剪贴板不可用"); }
             }));
             if (options.Count>0) Popup(button,options.ToArray());

@@ -38,6 +38,20 @@ namespace ClawdIsland
         public string Status { get; set; }
         public bool Unread { get; set; }
         public bool IsCli { get; set; }
+        internal string BackgroundJobId { get; set; }
+        internal bool HasClaudeJob
+        {
+            get { return Source=="claude" && ConversationId.Length>0 && ClaudeResume.ValidJobId(BackgroundJobId); }
+        }
+        internal bool IsBackground { get { return HasClaudeJob || Status=="BG_WAIT"; } }
+        internal bool CanRestoreInTerminal
+        {
+            get { return HasClientTerminal || (Source=="codex" && ConversationId.Length>0); }
+        }
+        internal bool HasClientTerminal
+        {
+            get { return IsCli && (Source=="codex" || Source=="antigravity") && ConversationId.Length>0; }
+        }
         public double UpdatedAt { get; set; }
         public double StartedAt { get; set; }
 
@@ -59,10 +73,10 @@ namespace ClawdIsland
             get
             {
                 var raw = Id ?? "";
-                if ((Source == "codex" || Source == "claude") && raw.StartsWith(Source + ":", StringComparison.Ordinal))
+                if ((Source == "codex" || Source == "claude" || Source == "antigravity") && raw.StartsWith(Source + ":", StringComparison.Ordinal))
                     raw = raw.Substring(Source.Length + 1);
                 Guid id;
-                return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) ? id.ToString("D") : "";
+                return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) && id!=Guid.Empty ? id.ToString("D") : "";
             }
         }
 
@@ -73,6 +87,7 @@ namespace ClawdIsland
                 var id = ConversationId;
                 if (id.Length == 0) return "";
                 if (Source == "codex") return "codex resume " + id;
+                if (HasClaudeJob) return "claude attach " + BackgroundJobId;
                 if (Source == "claude") return "claude --resume " + id;
                 return Source == "antigravity" ? "agy --conversation " + id : "";
             }
@@ -161,16 +176,24 @@ namespace ClawdIsland
         readonly Func<string, bool> open;
         readonly Func<string,string,bool,Task<string>> focusClaude;
         readonly Func<string> readKey;
+        readonly Func<string,string,string,bool,Task<string>> focusClient;
+        readonly Func<Dictionary<string,string>> backgroundJobs;
+        Dictionary<string,string> jobs;
+        DateTime nextScan;
 
         public Hud() : this(new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false
-        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync) { }
+        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync, ClaudeTerminal.BackgroundJobs, AgentTerminal.OpenAsync) { }
 
         internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null,
-                     Func<string,string,bool,Task<string>> claude = null)
+                     Func<string,string,bool,Task<string>> claude = null,
+                     Func<Dictionary<string,string>> listJobs = null,
+                     Func<string,string,string,bool,Task<string>> terminal = null)
         {
             open = openThread;
             focusClaude = claude;
+            backgroundJobs = listJobs;
+            focusClient = terminal;
             readKey = inboxKey;
             client = new HttpClient(handler) {
                 BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
@@ -305,6 +328,24 @@ namespace ClawdIsland
             public object url { get; set; }
         }
 
+        void LabelBackgroundSessions(List<Session> sessions)
+        {
+            if (backgroundJobs==null || !sessions.Exists(s=>s.Source=="claude")) return;
+            if (DateTime.UtcNow>=nextScan)
+            {
+                try { jobs=backgroundJobs(); }
+                catch (Exception) { jobs=null; } // Metadata must not take the HUD offline.
+                nextScan=DateTime.UtcNow.AddSeconds(3);
+            }
+            if (jobs==null || jobs.Count==0) return;
+            foreach (var session in sessions)
+            {
+                string job;
+                if (session.Source=="claude" && jobs.TryGetValue(session.ConversationId,out job))
+                    session.BackgroundJobId=job;
+            }
+        }
+
         public async Task<Snapshot> ReadAsync()
         {
             var text = await client.GetStringAsync("state").ConfigureAwait(false);
@@ -315,6 +356,7 @@ namespace ClawdIsland
             foreach (var row in state.sessions)
                 if (row != null && !String.IsNullOrEmpty(row.id) && !String.IsNullOrEmpty(row.status))
                     snapshot.Sessions.Add(row.ToSession());
+            LabelBackgroundSessions(snapshot.Sessions);
             foreach (var row in state.todos)
                 if (row != null && row.id > 0)
                     snapshot.Todos.Add(new Todo {
@@ -426,6 +468,19 @@ namespace ClawdIsland
                 var status = await focusClaude(id, session.WorkspacePath, resume).ConfigureAwait(false);
                 if (status == "" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
                 return status;
+            }
+            if ((session.HasClientTerminal || (resume && session.CanRestoreInTerminal)) && focusClient!=null)
+            {
+                var status=await focusClient(session.Source,id,session.WorkspacePath,resume).ConfigureAwait(false);
+                if (status!=null)
+                {
+                    if (status=="" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                    return status;
+                }
+                if (session.Source!="codex" || !open("codex://threads/"+id))
+                    return "无法打开原会话，请右键复制恢复命令";
+                if (session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                return "";
             }
             if (session.IsCli || session.Source == "claude")
                 return session.ResumeCommand.Length > 0 ? "命令行会话，请右键复制恢复命令" : "请切换到原终端";

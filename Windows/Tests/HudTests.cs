@@ -183,6 +183,42 @@ static class HudTests
         }
     }
 
+    static async Task CheckClientRouting()
+    {
+        var fake=new Fake();
+        string link=null, requested=null;
+        using (var hud=new Hud(fake,x=>{ link=x; return true; },null,null,
+            ()=>new Dictionary<string,string> { {Id,"beef0001"} },
+            (agent,id,cwd,resume)=>{
+                Check(id==Id && cwd==@"C:\Test","use exact original session and working directory");
+                requested=agent+(resume?" restore":" focus");
+                return Task.FromResult(agent=="codex" && !resume ? null : "");
+            }))
+        {
+            fake.Reply=@"{""sessions"":[
+                {""id"":""claude:00000000-0000-0000-0000-00000000000a"",""status"":""DONE""},
+                {""id"":""codex:00000000-0000-0000-0000-00000000000a"",""status"":""BG_WAIT"",""isCLI"":true,""workspacePath"":""C:\\Test""},
+                {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""isCLI"":true,""workspacePath"":""C:\\Test""}
+            ],""todos"":[]}";
+            var items=(await hud.ReadAsync()).Sessions;
+            Check(items[0].HasClaudeJob && items[0].ResumeCommand=="claude attach beef0001","local worker metadata");
+            Check(items[1].IsBackground && !items[1].HasClaudeJob && items[1].ResumeCommand=="codex resume "+Id,
+                "waiting client is not a Claude job");
+            Check(await hud.FocusAsync(items[1])=="" && requested=="codex focus" && link=="codex://threads/"+Id,
+                "fall back to exact desktop thread");
+            link=null;
+            Check(await hud.FocusAsync(items[1],true)=="" && requested=="codex restore" && link==null,"CLI restore");
+            items[1].IsCli=false;
+            requested=null;
+            Check(await hud.FocusAsync(items[1])=="" && requested==null && link=="codex://threads/"+Id,
+                "desktop click bypasses terminal detection");
+            Check(await hud.FocusAsync(items[1],true)=="" && requested=="codex restore","desktop explicit restore");
+            Check(!items[2].IsBackground && items[2].ResumeCommand=="agy --conversation "+Id &&
+                await hud.FocusAsync(items[2])=="" && requested=="antigravity focus","Antigravity CLI");
+            Check(await hud.FocusAsync(items[2],true)=="" && requested=="antigravity restore","Antigravity restore");
+        }
+    }
+
     static async Task CheckClaudeFocus()
     {
         var fake = new Fake();
@@ -219,6 +255,7 @@ static class HudTests
     {
         await CheckSessionTitles();
         await CheckClaudeFocus();
+        await CheckClientRouting();
         CheckLinks(new InboxItem());
         CheckLinks(new Todo());
         await CheckTodoLinks();

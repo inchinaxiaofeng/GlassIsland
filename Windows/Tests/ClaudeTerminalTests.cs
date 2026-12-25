@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using ClawdIsland;
 using Record=ClawdIsland.ClaudeTerminal.Record;
 
@@ -23,10 +24,12 @@ static class ClaudeTerminalTests
         Check(ClaudeTerminal.FindTab("项目甲",new[]{"项目甲","项目甲"})<0 &&
               ClaudeTerminal.FindTab("项目甲",new[]{"项目甲一"})<0 &&
               ClaudeTerminal.FindTab("",new[]{""})<0,"don't guess from duplicate, partial or empty titles");
-        int starts=0,focuses=0;
+        int starts=0,focuses=0,attaches=0;
+        bool allowed=true;
         var found=new List<Record>();
         Func<bool,bool,string> open=(resume,uncertain)=>ClaudeTerminal.Open(Key,@"C:\Test",resume,found,uncertain,
-            m=>{ focuses++; return "focus"; },(id,path)=>{ starts++; return id==Key && path==@"C:\Test"; });
+            m=>{ focuses++; return "focus"; },(id,path)=>{ starts++; return id==Key && path==@"C:\Test"; },
+            m=>{ attaches++; return allowed && m.jobId=="0123abcd"; });
         Check(open(false,false)!="" && open(true,true)!="" && starts==0,"missing or indeterminate won't auto launch");
         Check(open(true,false)=="" && starts==1,"explicit resume");
         found.Add(row);
@@ -36,9 +39,48 @@ static class ClaudeTerminalTests
         found.RemoveAt(1);
         row.kind="background";
         Check(open(true,false)!="" && focuses==2 && starts==1,"noninteractive process");
+        row.kind="bg";
+        Check(open(false,false)!="" && attaches==0,"missing job id");
+        row.jobId="0123abcd";
+        Check(open(false,true)=="" && open(true,false)=="" && attaches==2 && starts==1 && focuses==2,
+            "a live worker always attaches instead of resuming");
+        allowed=false;
+        Check(open(true,false)!="" && starts==1 && attaches==3,"attach failure never starts a duplicate");
+        found.Add(row);
+        Check(open(false,false)!="" && attaches==3,"ambiguous background owner");
+        found.RemoveAt(1);
+        row.entrypoint="sdk";
+        Check(open(false,false)!="" && attaches==3,"reject non-CLI workers");
+        row.entrypoint="cli";
+        string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Guid.NewGuid().ToString("N"));
+        var folder=Directory.CreateDirectory(Path.Combine(root,"jobs",row.jobId));
+        string job=Path.Combine(folder.FullName,"state.json");
+        Check(!ClaudeTerminal.VerifiedJob(row,root),"missing job");
+        File.WriteAllText(job,"{\"sessionId\":\""+Key+"\",\"state\":\"done\"}");
+        Check(ClaudeTerminal.VerifiedJob(row,root),"idle live job remains attachable");
+        File.WriteAllText(job,"{\"sessionId\":\""+Guid.NewGuid()+"\"}");
+        Check(!ClaudeTerminal.VerifiedJob(row,root),"reject reassigned job");
+        File.WriteAllText(job,"{");
+        Check(!ClaudeTerminal.VerifiedJob(row,root),"incomplete state is not evidence");
+        foreach (string agent in new[]{"codex","antigravity"})
+        {
+            int resumed=0;
+            Func<bool> launch=()=>{ resumed++; return true; };
+            Check(AgentTerminal.Route(agent,true,1,()=>"focused",launch)=="focused","active owner wins");
+            Check(AgentTerminal.Route(agent,true,1,()=>null,launch)!="" && resumed==0,"no second terminal");
+            Check(AgentTerminal.Route(agent,true,2,null,launch)!="" &&
+                AgentTerminal.Route(agent,true,-1,null,launch)!="" && resumed==0,"unknown owner is not gone");
+            Check(AgentTerminal.Route(agent,false,0,null,launch)!="" && resumed==0,"no implicit resume");
+            Check(AgentTerminal.Route(agent,true,0,null,launch)=="" && resumed==1,"explicit client resume");
+            Check(AgentTerminal.LockPath(agent,Key+" /?",root,null)==null,"reject invalid lock ID");
+        }
+        Check(AgentTerminal.Route("codex",false,0,null,null)==null,"keep Codex thread link fallback");
+        Check(AgentTerminal.LockPath("codex",Key,root,root)==Path.Combine(root,"thread-writer-locks",Key+".lock") &&
+            AgentTerminal.LockPath("antigravity",Key,root,null)==Path.Combine(root,@".gemini\antigravity-cli\presence",Key+".lock"),
+            "agent-specific locks");
         row.kind="interactive";
         row.sessionId=Guid.NewGuid().ToString("D");
         Check(open(true,false)!="" && focuses==2 && starts==1,"unrelated registry row");
-        Console.WriteLine("Passed Claude session matching, tab disambiguation and duplicate launch checks.");
+        Console.WriteLine("Passed Claude attach and tab resolution, Codex and Antigravity owner routing and duplicate launch checks.");
     }
 }

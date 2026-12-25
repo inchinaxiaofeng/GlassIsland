@@ -4,6 +4,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using Edge=ClawdIsland.Desktop.Edge;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -24,7 +26,9 @@ namespace ClawdIsland
         Snapshot state = new Snapshot();
         bool online, loadedOnce, expanded, showTodos, wide, closed, working, polling, dragging;
         int revision;
-        bool pendingLayout;
+        bool pendingLayout, resizing;
+        Size panelSize=Size.Empty;
+        static string PanelSizeFile { get { return System.IO.Path.Combine(Profile,".config","clawd-studio","island-size.txt"); } }
         ScrollViewer scroll;
         TextBlock timer;
         Grid surface;
@@ -57,6 +61,7 @@ namespace ClawdIsland
             ReadTheme();
             SourceInitialized += delegate {
                 desktop=new Desktop(this);
+                panelSize=Desktop.ReadPanelSize(PanelSizeFile);
                 desktop.DisplayChanged += delegate {
                     if (theme=="system") palette=new Palette(Art.SystemDark());
                     Render(false);
@@ -95,8 +100,8 @@ namespace ClawdIsland
         // scroll position, keyboard focus and mouse capture while data is stable.
         static bool Same(Snapshot a, Snapshot b)
         {
-            return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt})
-                .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt}))
+            return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.BackgroundJobId,s.Source,s.StartedAt})
+                .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.SummarizedTitle,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.BackgroundJobId,s.Source,s.StartedAt}))
               && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState,t.Url})
                 .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState,t.Url}))
               && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url})
@@ -158,7 +163,7 @@ namespace ClawdIsland
             if (!online && !requestedStart) StartHud();
             requestedStart=true;
             if (!changed || (showMail && !pendingLayout && !afterAction)) return;
-            if (dragging || (!afterAction && editing && expanded && showTodos && online && originalItem==null))
+            if (resizing || dragging || (!afterAction && editing && expanded && showTodos && online && originalItem==null))
             {
                 pendingLayout=true;
                 return;
@@ -278,6 +283,87 @@ namespace ClawdIsland
             };
         }
 
+        void ResetPanelSize()
+        {
+            wide=false;
+            panelSize=Size.Empty;
+            if (desktop!=null && !Desktop.SavePanelSize(PanelSizeFile,panelSize))
+                Notice("无法保存面板大小");
+            Render(false);
+        }
+
+        Button SizeTool()
+        {
+            if (!panelSize.IsEmpty)
+                return Tool("small","恢复自动大小",ResetPanelSize,palette.Secondary,16);
+            return Tool(wide?"small":"large",wide?"还原面板":"放大面板",
+                ()=>{ wide=!wide; Render(false); },palette.Secondary,16);
+        }
+
+        void AddGrips(Grid root)
+        {
+            // A nearly clear hit target also receives input in the transparent
+            // shadow margin of this layered window. Keep controls unobstructed.
+            var hit=new FrameworkElementFactory(typeof(Border));
+            hit.SetValue(Border.BackgroundProperty,Art.Brush("02000000"));
+            var template=new ControlTemplate(typeof(Thumb)) { VisualTree=hit };
+            foreach (var x in new[]{Edge.None,Edge.Left,Edge.Right})
+            foreach (var y in new[]{Edge.None,Edge.Top,Edge.Bottom})
+            {
+                var edge=x|y;
+                if (edge==Edge.None) continue;
+                bool corner=x!=Edge.None && y!=Edge.None;
+                var thumb=new Thumb {
+                    Template=template, Focusable=false, IsTabStop=false,
+                    ToolTip="拖动调整面板大小，双击恢复自动大小",
+                    Cursor=x==Edge.None ? Cursors.SizeNS : y==Edge.None ? Cursors.SizeWE :
+                        (x==Edge.Left)==(y==Edge.Top) ? Cursors.SizeNWSE : Cursors.SizeNESW,
+                    Width=x==Edge.None ? Double.NaN : corner ? 22 : 10,
+                    Height=y==Edge.None ? Double.NaN : corner ? 22 : 10,
+                    HorizontalAlignment=x==Edge.None ? HorizontalAlignment.Stretch :
+                        x==Edge.Left ? HorizontalAlignment.Left : HorizontalAlignment.Right,
+                    VerticalAlignment=y==Edge.None ? VerticalAlignment.Stretch :
+                        y==Edge.Top ? VerticalAlignment.Top : VerticalAlignment.Bottom,
+                    Margin=new Thickness(x==Edge.None ? 17 : -5,y==Edge.None ? 17 : -5,
+                                         x==Edge.None ? 17 : -5,y==Edge.None ? 17 : -5)
+                };
+                Point origin=new Point();
+                bool moved=false;
+                thumb.PreviewMouseLeftButtonDown+=(sender,e)=>{
+                    if (e.ClickCount!=2) return;
+                    e.Handled=true;
+                    ResetPanelSize();
+                };
+                thumb.DragStarted+=delegate {
+                    if (desktop==null || !desktop.BeginSizing()) return;
+                    origin=PointToScreen(Mouse.GetPosition(this));
+                    resizing=true;
+                    moved=false;
+                    if (scroll!=null) scroll.MaxHeight=Double.PositiveInfinity;
+                };
+                thumb.DragDelta+=delegate {
+                    if (!resizing) return;
+                    var delta=PointToScreen(Mouse.GetPosition(this))-origin;
+                    if (!moved && delta.Length<2) return;
+                    moved=true;
+                    desktop.SizeTo(edge,delta);
+                };
+                thumb.DragCompleted+=delegate {
+                    if (!resizing) return;
+                    resizing=false;
+                    var size=desktop.EndSizing(moved);
+                    if (!size.IsEmpty)
+                    {
+                        panelSize=new Size(Math.Max(Desktop.MinPanelWidth,size.Width),
+                            Math.Max(Desktop.MinPanelHeight,size.Height));
+                        if (!Desktop.SavePanelSize(PanelSizeFile,panelSize)) Notice("无法保存面板大小");
+                    }
+                    if (moved || pendingLayout) Render(false);
+                };
+                root.Children.Add(thumb);
+            }
+        }
+
         string Remaining()
         {
             var left=TimeSpan.FromSeconds(Math.Max(0,Math.Ceiling((deadline-DateTime.UtcNow).TotalSeconds)));
@@ -287,6 +373,7 @@ namespace ClawdIsland
         void Render(bool animate)
         {
             if (closed) return;
+            if (resizing) { pendingLayout=true; return; }
             pendingLayout=false;
             double offset=scroll==null ? 0 : scroll.VerticalOffset;
             scroll=null;
@@ -299,25 +386,32 @@ namespace ClawdIsland
             if (online && waiting>0) extra+=10+CountPadding(waiting);
             if (online && state.Inbox.Count>0) extra+=45+CountPadding(state.Inbox.Count);
             if (mailEnabled) extra+=56+CountPadding(MailUnread);
-            double width=expanded ? (wide ? 516 : 390) : 176+extra+(focusId==0?0:56);
-            if (desktop!=null) width=Math.Min(width,Math.Max(290,desktop.MaximumWidth-20));
-            double maxHeight=desktop==null ? 650 : Math.Max(210,desktop.MaximumHeight-36);
+            bool manual=expanded && !panelSize.IsEmpty;
+            double width=expanded ? (manual ? panelSize.Width : wide ? 516 : 390) : 176+extra+(focusId==0?0:56);
+            if (desktop!=null) width=Math.Min(width,Math.Max(1,desktop.MaximumWidth-20));
+            if (manual) wide=width>=460;
+            double maxHeight=desktop==null ? 650 : Math.Max(1,desktop.MaximumHeight-20);
             FrameworkElement inner=expanded ? PanelContent(width,maxHeight) : Capsule();
-            inner.Measure(new Size(width-2,Double.PositiveInfinity));
-            double height=expanded ? Math.Ceiling(inner.DesiredSize.Height)+2 : 38;
-            var radius=new CornerRadius(expanded ? 27 : 19);
-            var glass = new Border {
-                CornerRadius=radius, BorderThickness=new Thickness(1), BorderBrush=p.Rim,
-                Background=expanded ? p.Glass : p.Dark ?
-                    Art.Vertical("F9505156","F52D2E33","F226272C","F6404148") :
-                    Art.Vertical("FCFDFEFF","EDE0E6F0","E4D7DEEA","F4F0F4FA"),
-                Effect=new DropShadowEffect { BlurRadius=13, ShadowDepth=2, Direction=270,
-                    Opacity=p.Dark?.44:.23, Color=Colors.Black }
-            };
+            inner.Margin=expanded ? new Thickness(15,1,15,1) : new Thickness(1);
+            double height=38;
+            if (expanded)
+            {
+                if (manual) height=panelSize.Height;
+                else
+                {
+                    inner.Measure(new Size(width,Double.PositiveInfinity));
+                    height=Math.Ceiling(inner.DesiredSize.Height);
+                }
+                height=Math.Min(height,maxHeight);
+                // The preset cap is only for measuring an automatic frame.
+                // All live layout is constrained by the window's star row.
+                if (scroll!=null) scroll.MaxHeight=Double.PositiveInfinity;
+            }
+            var glass=p.GlassSurface(expanded);
             surface=new Grid { Margin=new Thickness(10), Background=null };
             surface.Children.Add(glass);
-            inner.Margin=new Thickness(1);
             surface.Children.Add(inner);
+            if (expanded) AddGrips(surface);
             Content=surface;
             if (desktop!=null) desktop.Resize(width+20,height+20,expanded);
             else { Width=width+20; Height=height+20; }

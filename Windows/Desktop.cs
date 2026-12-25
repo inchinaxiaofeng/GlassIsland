@@ -28,7 +28,12 @@ namespace ClawdIsland
         Anchor anchor, visible;
         Rect area = new Rect(0, 0, 1024, 768);
         double scale = 1, width, height;
-        bool expanded, dragging, disposed;
+        bool expanded, dragging, disposed, sizing;
+        Rect initialFrame;
+        internal const double MinPanelWidth=352, MinPanelHeight=244;
+
+        [Flags]
+        internal enum Edge { None=0, Left=1, Right=2, Top=4, Bottom=8 }
 
         public event Action DisplayChanged;
         public double MaximumWidth { get { return area.Width / scale; } }
@@ -95,6 +100,59 @@ namespace ClawdIsland
             if (folding) previousFocus = IntPtr.Zero;
         }
 
+        // Work from the original physical frame on each move. Reusing the
+        // last rounded DIP size would move the opposite edge at fractional DPI.
+        internal static Rect Stretch(Rect start, Rect work, double dpi, Edge edge, Vector delta)
+        {
+            var bounds=work;
+            bounds.Inflate((Shadow-Inset)*dpi,(Shadow-Inset)*dpi);
+            bounds=new Rect(new Point(Math.Round(bounds.Left),Math.Round(bounds.Top)),
+                new Point(Math.Round(bounds.Right),Math.Round(bounds.Bottom)));
+            double l=start.Left, r=start.Right, t=start.Top, b=start.Bottom;
+            double minW=Math.Min(start.Width,Math.Ceiling((MinPanelWidth+2*Shadow)*dpi));
+            double minH=Math.Min(start.Height,Math.Ceiling((MinPanelHeight+2*Shadow)*dpi));
+            if ((edge&Edge.Left)!=0)
+                l=Math.Min(r-minW,Math.Max(Math.Ceiling(Math.Max(bounds.Left,r-work.Width)),l+Math.Round(delta.X)));
+            if ((edge&Edge.Right)!=0)
+                r=Math.Max(l+minW,Math.Min(Math.Floor(Math.Min(bounds.Right,l+work.Width)),r+Math.Round(delta.X)));
+            if ((edge&Edge.Top)!=0)
+                t=Math.Min(b-minH,Math.Max(Math.Ceiling(Math.Max(bounds.Top,b-work.Height)),t+Math.Round(delta.Y)));
+            if ((edge&Edge.Bottom)!=0)
+                b=Math.Max(t+minH,Math.Min(Math.Floor(Math.Min(bounds.Bottom,t+work.Height)),b+Math.Round(delta.Y)));
+            return new Rect(new Point(l,t),new Point(r,b));
+        }
+
+        internal bool BeginSizing()
+        {
+            NativeRect rect;
+            if (!expanded || disposed || dragging || sizing || !GetWindowRect(handle,out rect)) return false;
+            initialFrame=new Rect(rect.Left,rect.Top,rect.Right-rect.Left,rect.Bottom-rect.Top);
+            sizing=true;
+            return true;
+        }
+
+        internal void SizeTo(Edge edge,Vector delta)
+        {
+            if (!sizing || disposed) return;
+            var frame=Stretch(initialFrame,area,scale,edge,delta);
+            width=frame.Width/scale;
+            height=frame.Height/scale;
+            ApplyFrame(frame);
+        }
+
+        internal Size EndSizing(bool changed)
+        {
+            sizing=false;
+            if (disposed || !changed) return Size.Empty;
+            NativeRect r;
+            if (!GetWindowRect(handle,out r)) return Size.Empty;
+            var frame=new Rect(r.Left,r.Top,r.Right-r.Left,r.Bottom-r.Top);
+            var screen=Screen.FromHandle(handle);
+            anchor=visible=Anchor.FromResize(frame,area,scale,Identity(screen));
+            anchor.Save(positionFile);
+            return new Size(frame.Width/scale-2*Shadow,frame.Height/scale-2*Shadow);
+        }
+
         public void Drag()
         {
             if (disposed || dragging || Mouse.LeftButton != MouseButtonState.Pressed) return;
@@ -122,6 +180,7 @@ namespace ClawdIsland
         void Refresh()
         {
             if (disposed || dragging) return;
+            if (sizing) { refresh.Start(); return; }
             SelectScreen();
             Position();
             var changed = DisplayChanged;
@@ -160,7 +219,11 @@ namespace ClawdIsland
         void Position()
         {
             if (dragging || width <= 0 || height <= 0 || IsIconic(handle)) return;
-            Rect px = visible.Frame(area, scale, width, height);
+            ApplyFrame(visible.Frame(area, scale, width, height));
+        }
+
+        void ApplyFrame(Rect px)
+        {
             window.Width = Math.Min(width, MaximumWidth);
             window.Height = Math.Min(height, MaximumHeight);
             NativeRect current;
@@ -193,6 +256,15 @@ namespace ClawdIsland
                 return new Anchor { Id = id, X = Math.Max(0, Math.Min(x, 1)), Y = Math.Max(0, Math.Min(y, 1)) };
             }
 
+            // Resizing must not snap the untouched edge when the mouse is released.
+            public static Anchor FromResize(Rect frame,Rect work,double dpi,string id)
+            {
+                work.Inflate(-Inset*dpi,-Inset*dpi);
+                var x=(frame.Left+frame.Width/2-work.Left)/work.Width;
+                var y=(frame.Top+Shadow*dpi-work.Top)/Math.Max(1,work.Height-CompactHeight*dpi);
+                return new Anchor { Id=id, X=Math.Max(0,Math.Min(1,x)), Y=Math.Max(0,Math.Min(1,y)) };
+            }
+
             public Rect Frame(Rect work, double dpi, double width, double height)
             {
                 double w = Math.Min(work.Width, Math.Round(width * dpi));
@@ -201,8 +273,10 @@ namespace ClawdIsland
                 double x = work.Left + work.Width * X - w / 2;
                 double y = work.Top + (work.Height - CompactHeight * dpi) * Y - Shadow * dpi;
                 work.Inflate(Shadow * dpi, Shadow * dpi);
-                return new Rect(Math.Round(Math.Max(work.Left, Math.Min(x, work.Right - w))),
-                                Math.Round(Math.Max(work.Top, Math.Min(y, work.Bottom - h))), w, h);
+                // Round boundaries first. Rounding (bottom - height) instead
+                // changes the fixed edge by a pixel at a half-pixel boundary.
+                return new Rect(Math.Max(Math.Round(work.Left),Math.Min(Math.Round(x),Math.Round(work.Right)-w)),
+                                Math.Max(Math.Round(work.Top),Math.Min(Math.Round(y),Math.Round(work.Bottom)-h)),w,h);
             }
 
             public static Anchor Load(string path)
@@ -235,6 +309,39 @@ namespace ClawdIsland
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+        }
+
+        // Keep the existing position file backwards compatible. A smaller
+        // monitor only clamps the visible size, not the saved preference.
+        internal static Size ReadPanelSize(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return Size.Empty;
+                var values=File.ReadAllLines(path);
+                double w,h;
+                var inv=CultureInfo.InvariantCulture;
+                if (values.Length==2 && Double.TryParse(values[0],NumberStyles.Float,inv,out w) &&
+                    Double.TryParse(values[1],NumberStyles.Float,inv,out h) &&
+                    w>=MinPanelWidth && w<=32768 && h>=MinPanelHeight && h<=32768) return new Size(w,h);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return Size.Empty;
+        }
+
+        internal static bool SavePanelSize(string path,Size value)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                var inv=CultureInfo.InvariantCulture;
+                File.WriteAllLines(path,value.IsEmpty ? new[]{"auto"} :
+                    new[]{value.Width.ToString("R",inv),value.Height.ToString("R",inv)});
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         // DISPLAY1 / DISPLAY2 may swap after docking. Prefer the monitor's
