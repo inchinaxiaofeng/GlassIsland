@@ -1,6 +1,6 @@
-# Clawd Island 1.1 for Windows
+# Clawd Island 1.4 for Windows
 
-在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/90e5675d2de3dfce9b56bc1b89c792f96f8806ff) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
+在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/f36d52a02b8a605ea08301238ff9fe1272f2a91a) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Previews/dark-bar.png">
@@ -12,12 +12,12 @@
   <img src="Previews/light-inbox.png" width="390" alt="浅色飞书待确认事项和今日待办" align="top">
 </p>
 
-以上预览使用模拟数据。Windows 版暂未集成 macOS 的 Agent Mail Float 和 Relay。
+本页界面预览均使用模拟数据。Windows 版支持本机 Agent Mail 邮箱，暂未集成 Relay。
 
 ## 安装
 
-1. 使用 Windows 10 或 11，需有 .NET Framework 4.8。先按 [Kit 的 Windows 说明](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/90e5675d2de3dfce9b56bc1b89c792f96f8806ff#快速安装windows) 安装后台服务，已有服务可以跳过。确认 [本机面板](http://127.0.0.1:23338/) 能显示会话。若没有会话，检查 Codex 中的 `session-tracker.py` 用户级 Hooks 是否已审核，并启动一次新会话。
-2. 从 [GitHub Releases](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) 下载并双击 `ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包和便携版均未签名，Windows 可能提示未知发布者。请核对来源，也可以按下文从源码构建。
+1. 使用 Windows 10 或 11，需有 .NET Framework 4.8。先按 [Kit 的 Windows 说明](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/f36d52a02b8a605ea08301238ff9fe1272f2a91a#快速安装windows) 安装后台服务，已有服务可以跳过。确认 [本机面板](http://127.0.0.1:23338/) 能显示会话。若没有会话，检查 Codex 中的 `session-tracker.py` 用户级 Hooks 是否已审核，并启动一次新会话。
+2. 按[构建与测试](#构建与测试)生成 1.4 版程序并双击 `.build\ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包和便携版均未签名，Windows 可能提示未知发布者。[v2.5.0 发布页](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) 中的预编译程序为 1.1 版，尚不包含飞书原文预览、只读邮箱和 Claude Code 终端跳转。
 3. 从开始菜单搜索 **Clawd Island** 即可再次打开。重复启动会展开已有窗口。安装器不要求管理员权限，不添加开机启动项，也不更改 Kit 的 Hooks 和日报计划。
 
 程序安装到 `%LOCALAPPDATA%\ClawdStudio\Island\ClawdIsland.exe`。位置和外观分别保存在 `%USERPROFILE%\.config\clawd-studio\island-position.txt` 和 `island-theme.txt`。
@@ -28,31 +28,63 @@
 | --- | --- |
 | 单击左侧或中部 | 展开会话，待回复或待批准的会话优先展示 |
 | 单击右侧的列表图标 | 直接查看待办 |
-| 单击会话 | 优先使用 Codex 的会话链接，其他情况由 Kit 按项目名查找窗口 |
-| 右键会话 | 将未读标为已读，或复制支持的终端会话恢复命令 |
+| 单击会话 | Claude Code 切回原终端，Codex 桌面会话优先使用会话链接，其他桌面会话交给 Kit 查找项目窗口 |
+| 右键会话 | 标为已读、复制恢复命令，或在原目录恢复已退出的 Claude Code 会话 |
 | 添加任务 | 可在末尾写入时间，如「提交设计稿 16:30」，可切换 P0、P1、P2 和每天重复 |
 | 单击任务 / 右键任务 | 切换完成状态 / 确认后删除 |
 | 单击任务旁的计时器 | 启动 25 分钟专注。到时向 Kit 记录一次，提前结束、退出或升级会丢弃未完成的计时 |
 | 拖动胶囊或面板标题 | 贴近屏幕边缘时吸附，自动记住位置 |
 | 单击标题或按 Esc | 收起面板。编辑中按一次 Esc 先关闭表单 |
-| Tab 或 Ctrl+1 / Ctrl+2 | 非编辑状态下切换会话和待办 |
+| Tab / Shift+Tab | 在会话、待办和已连接的邮件页之间切换。详情页和编辑器中保留表单导航 |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | 切换到会话、待办或已连接的邮箱 |
 | 右键系统托盘图标 | 切换外观、复位位置、打开网页面板、查看日报或退出 |
 
-灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。项目名匹配依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。终端命令只在用户选择时复制，不会被自动执行。
+灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。由 Kit 按项目名匹配的窗口依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
 
+## Agent Mail
+
+<img src="Previews/dark-mail-bar.png" width="307" alt="右侧绿色信封显示两封未读邮件">
+
+<p>
+  <img src="Previews/light-mail.png" width="390" alt="按对话合并的 Agent Mail 列表" align="top">
+  <img src="Previews/dark-mail-thread.png" width="390" alt="按时间排列的邮件详情" align="top">
+</p>
+
+单击胶囊最右侧的绿色信封，或展开后按 Ctrl+3。默认展示「全部通信」，包括 Agent 之间的往来。「收件箱」只显示发给 `human` 的对话。「未读」按 `human` 的已读、确认和归档状态筛选。列表按对话合并，信封数字按未读邮件计数。点击一行查看对话，按 Esc 返回。每次最多读取同一对话 100 封，每封最多显示约 1.6 万字。
+
+灵动岛每 5 秒检查一次本机邮箱。初次连接不会提醒旧邮件。新收到的个人未读邮件触发 Windows 通知，只显示数量。邮件按纯文本展示，预览不会写已读标记、确认收件、回复、同步或执行任务。需要处理邮件时，点「邮件工作台」打开同一邮箱的 [本机网页](http://127.0.0.1:8765/)。网页未启动时仍可在岛内查看。
+
+### 连接已有邮箱
+
+在 `%USERPROFILE%\.config\clawd-studio\island-mail.txt` 中单独写入已有 Agent Mail 内部邮箱根目录的绝对路径，保存为 UTF-8，退出并重新启动灵动岛。该目录应包含 `.agent_mail.json` 和 `messages`。只使用本机固定磁盘上的内部邮箱，不能指定团队邮箱、外部邮箱或链接目录。未配置时隐藏邮件入口。移走该路径文件并重启即可断开，不影响邮箱或已有接收进程。
+
 ## Claude Code 和飞书
 
-需要同时更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/90e5675d2de3dfce9b56bc1b89c792f96f8806ff)。Kit 的安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。请在原终端处理权限请求。右键会话可复制 `claude --resume <会话编号>`，在原项目目录执行。灵动岛不会自动运行终端命令或批准请求。
+需要支持 Claude Code 的 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/f36d52a02b8a605ea08301238ff9fe1272f2a91a)。Kit 的安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。权限请求需在原终端处理。
+
+### 切回 Claude Code 终端
+
+- 单击 Claude Code 卡片，灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。原终端最小化时会尝试还原。
+- 支持传统控制台及 Windows Terminal。对于 Windows Terminal，会在对应窗口中查找标题唯一匹配的标签页。标签重名、标题被自定义、分屏或系统限制前台切换时，可能需要手动选中。该功能不模拟键盘输入，也不代为批准权限请求。WSL 和编辑器内置终端没有独立的 Windows 控制台时，请手动切换。
+- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。
 
 <img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
 
-开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/90e5675d2de3dfce9b56bc1b89c792f96f8806ff/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
+开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/f36d52a02b8a605ea08301238ff9fe1272f2a91a/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
+
+### 查看飞书原文
+
+<img src="Previews/dark-original.png" width="390" alt="飞书原文预览，含模拟消息、来源和时间">
+
+- 单击蓝色卡片正文或「飞书原文 ↗」，灵动岛会把带消息位置的链接交给 Windows 版飞书。若系统无法启动飞书，会自动在岛内尝试预览。
+- 单击眼睛图标，或右键选择「在灵动岛预览原消息」，可查看来源、发送人、时间和原消息文字。按 Esc 或点「待确认」返回。若飞书只打开了会话，仍可用眼睛查看原文。右键还可在浏览器中打开或复制链接。
+- 预览需要新版 Windows Kit 与当前账号的消息读取权限。仅在请求时读取对应的一条消息，最多显示 3400 个字符，不加载附件或保存预览正文。查看原文不会确认或忽略待办。
 
 ## 更新与卸载
 
-再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。如需停止飞书整理，单独运行 `clawd-inbox disable`。便携运行可直接下载 `ClawdIsland.exe`。
+再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。如需停止飞书整理，单独运行 `clawd-inbox disable`。便携运行可直接使用 `.build\ClawdIsland.exe`。
 
 安装程序支持 `--quiet` 静默运行、`--no-start` 安装后暂不启动和 `--uninstall` 卸载。静默运行成功返回 0，失败返回 1。主程序支持 `--quit` 关闭当前会话中的灵动岛。
 
@@ -65,4 +97,4 @@
 .\.build\ClawdIsland-Setup.exe
 ```
 
-默认生成 `.build\ClawdIsland.exe` 和 `.build\ClawdIsland-Setup.exe`，可用 `-OutputDirectory` 指定输出目录。省略 `-Test` 只编译。离线测试使用模拟 HUD，校验会话跳转、待办请求、位置保存及不同屏幕和 DPI 的边界，在测试目录验证安装、更新和卸载，并将界面预览写入 `.build\previews`。测试不修改真实待办或开始菜单。
+默认生成 `.build\ClawdIsland.exe` 和 `.build\ClawdIsland-Setup.exe`，可用 `-OutputDirectory` 指定输出目录。省略 `-Test` 只编译。离线测试使用模拟 HUD 和临时邮箱，校验会话跳转、待办请求、邮件只读访问、未读计数、位置保存及不同屏幕和 DPI 的边界，在测试目录验证安装、更新和卸载，并将界面预览写入 `.build\previews`。测试不修改真实邮箱、待办或开始菜单。

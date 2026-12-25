@@ -63,7 +63,7 @@ namespace ClawdIsland
                 };
                 Render(false);
             };
-            Loaded += delegate { CreateTray(); beat.Start(); Tick(); };
+            Loaded += delegate { ConfigureMail(); CreateTray(); beat.Start(); Tick(); };
             Closed += delegate {
                 closed=true;
                 beat.Stop(); messageTimeout.Stop();
@@ -95,12 +95,12 @@ namespace ClawdIsland
         // scroll position, keyboard focus and mouse capture while data is stable.
         static bool Same(Snapshot a, Snapshot b)
         {
-            return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt})
-                .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt}))
+            return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt})
+                .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.WorkspacePath,s.IsCli,s.Source,s.StartedAt}))
               && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState})
                 .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}))
-              && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous})
-                .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous}));
+              && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url})
+                .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous,t.Url}));
         }
 
         static bool NewSignal(Snapshot a, Snapshot b)
@@ -113,6 +113,7 @@ namespace ClawdIsland
 
         async void Tick()
         {
+            if (mailEnabled && DateTime.UtcNow>=nextMailCheck) RefreshMail();
             foreach (var clock in runningClocks) clock.Key.Text=Elapsed(clock.Value);
             if (focusId!=0)
             {
@@ -152,11 +153,12 @@ namespace ClawdIsland
                 state=next;
             }
             online=next!=null;
+            if (originalItem!=null && (!online || !IsCurrent(originalItem))) ClearOriginal();
             loadedOnce=true;
             if (!online && !requestedStart) StartHud();
             requestedStart=true;
-            if (!changed) return;
-            if (dragging || (!afterAction && editing && expanded && showTodos && online))
+            if (!changed || (showMail && !pendingLayout && !afterAction)) return;
+            if (dragging || (!afterAction && editing && expanded && showTodos && online && originalItem==null))
             {
                 pendingLayout=true;
                 return;
@@ -199,6 +201,8 @@ namespace ClawdIsland
 
         internal void Expand(bool todos)
         {
+            if (showMail) LeaveMail();
+            ClearOriginal();
             bool opening=!expanded;
             if (opening) { inboxOpen=true; inboxLimit=InboxPage; }
             if (opening || todos!=showTodos) scroll=null;
@@ -211,6 +215,8 @@ namespace ClawdIsland
         void Collapse()
         {
             if (!expanded) return;
+            if (showMail) LeaveMail();
+            ClearOriginal();
             expanded=false;
             editing=false;
             message="";
@@ -224,13 +230,24 @@ namespace ClawdIsland
             if (!expanded) return;
             if (e.Key==Key.Escape)
             {
-                if (editing) { editing=false; Render(false); }
+                if (mailSelection!=null) BackToMail();
+                else if (originalItem!=null) BackToInbox();
+                else if (editing) { editing=false; Render(false); }
                 else Collapse();
                 e.Handled=true;
             }
             else if (!editing && !e.IsRepeat)
             {
-                if (e.Key==Key.Tab) { Expand(!showTodos); e.Handled=true; }
+                if (e.Key==Key.Tab && originalItem==null && mailSelection==null)
+                {
+                    int tabs=mailEnabled?3:2;
+                    int current=showMail?2:showTodos?1:0;
+                    int next=(current+((Keyboard.Modifiers&ModifierKeys.Shift)!=0?tabs-1:1))%tabs;
+                    if (next==2) ExpandMail(); else Expand(next==1);
+                    e.Handled=true;
+                }
+                if (mailEnabled && Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.D3)
+                { ExpandMail(); e.Handled=true; }
                 if (Keyboard.Modifiers==ModifierKeys.Control && (e.Key==Key.D1 || e.Key==Key.D2))
                 { Expand(e.Key==Key.D2); e.Handled=true; }
             }
@@ -281,6 +298,7 @@ namespace ClawdIsland
             int waiting=state.Sessions.Count(Waiting);
             if (online && waiting>0) extra+=10+CountPadding(waiting);
             if (online && state.Inbox.Count>0) extra+=45+CountPadding(state.Inbox.Count);
+            if (mailEnabled) extra+=56+CountPadding(MailUnread);
             double width=expanded ? (wide ? 516 : 390) : 176+extra+(focusId==0?0:56);
             if (desktop!=null) width=Math.Min(width,Math.Max(290,desktop.MaximumWidth-20));
             double maxHeight=desktop==null ? 650 : Math.Max(210,desktop.MaximumHeight-36);
@@ -319,9 +337,14 @@ namespace ClawdIsland
                 inner.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,
                     TimeSpan.FromMilliseconds(155)){ BeginTime=TimeSpan.FromMilliseconds(expanded ? 80 : 0) });
             }
-            if (tray!=null) tray.Text=online ? "Clawd Island  ·  "+state.Sessions.Count(Active)+" 运行中   "+
-                state.Sessions.Count(s=>s.Unread)+" 未读   "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
-                (state.Inbox.Count>0?"   "+Number(state.Inbox.Count)+" 待确认":"") : "Clawd Island · 未连接";
+            if (tray!=null)
+            {
+                var tip=online ? "Clawd Island · "+Number(state.Sessions.Count(Active))+" 运行中  "+
+                    Number(state.Sessions.Count(s=>s.Unread))+" 未读  "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
+                    (state.Inbox.Count>0?"  "+Number(state.Inbox.Count)+" 待确认":"") : "Clawd Island · 未连接";
+                if (mailEnabled) tip+="  "+(mail==null?"–":Number(MailUnread))+" 邮件";
+                tray.Text=tip.Length>63 ? tip.Substring(0,63) : tip;
+            }
         }
     }
 }

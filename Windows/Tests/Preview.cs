@@ -46,6 +46,7 @@ namespace ClawdIsland
                 Source="claude", IsCli=true, Status="WAITING_FOR_APPROVAL", Workspace="Design",
                 Title="根据评审意见调整桌面端样式", Preview="等待确认后继续运行界面测试。", UpdatedAt=now-60 };
             data.Inbox.Add(new InboxItem { Source="demo", Version="1", Title="确认新版灵动岛的验收清单",
+                Url="https://applink.feishu.cn/client/chat/open?openChatId=oc_example&position=1",
                 Level="P1", Project="Clawd Studio", Note="对照评审记录核对交互细节", Due="2026-12-25 14:30" });
             data.Todos.RemoveRange(2,2);
             foreach (var mode in new [] {"light","dark"})
@@ -57,6 +58,7 @@ namespace ClawdIsland
                 var sessions=view.PreviewFrame();
                 Capture(dir,mode+"-claude",sessions);
                 view.showTodos=true;
+                view.VerifyInboxTargets(data.Inbox[0]);
                 var tasks=view.PreviewFrame();
                 Capture(dir,mode+"-inbox",tasks);
                 var pair=new StackPanel {Orientation=Orientation.Horizontal};
@@ -64,6 +66,13 @@ namespace ClawdIsland
                 pair.Children.Add(sessions);
                 pair.Children.Add(tasks);
                 Capture(dir,mode+"-overview",pair);
+                view.originalItem=data.Inbox[0];
+                view.originalMessage=new InboxOriginal {
+                    Origin="产品联调 · 小林 · 12 月 25 日 10:20",
+                    Text="新版灵动岛已经可以试用了。麻烦今天 14:30 前核对一下验收清单，重点看看浅色和深色模式下的会话卡片。\n\n有问题就在这里反馈，谢谢！"
+                };
+                view.Capture(dir,mode+"-original");
+                view.ClearOriginal();
             }
             data.Inbox[0].Previous="确认验收清单";
             for (int i=1;i<7;i++)
@@ -71,6 +80,7 @@ namespace ClawdIsland
             view.Capture(dir,"inbox-scroll");
             view.inboxOpen=false;
             view.Capture(dir,"inbox-folded");
+            view.CheckMail(dir);
             view.expanded=view.showTodos=view.editing=false;
             view.online=false;
             view.Capture(dir,"offline");
@@ -80,6 +90,97 @@ namespace ClawdIsland
             view.expanded=true;
             view.Capture(dir,"empty");
             view.hud.Dispose();
+        }
+
+        void CheckMail(string dir)
+        {
+            var sent=new MailItem {Id="1",ThreadId="1",Subject="灵动岛 · 交互验收",From="cc",To="codex",
+                Body="请一起核对浅色和深色界面，尤其是收起后的未读提示。",CreatedAt=DateTime.Today.AddHours(9).ToString("o")};
+            var response=new MailItem {Id="2",ThreadId="1",Subject=sent.Subject,From="codex",To="cc",
+                Body="已检查两种外观。邮箱即使没有未读邮件，也会保留信封入口。",CreatedAt=DateTime.Today.AddHours(9.4).ToString("o")};
+            var note=new MailItem {Id="3",ThreadId="2",Subject="补充布局测试用例",From="agy",To="codex",
+                CreatedAt=DateTime.Today.AddHours(10.25).ToString("o")};
+            var incoming=new MailItem {Id="4",ThreadId="1",Subject=sent.Subject,From="cc",To="human",
+                Incoming=true,Body="两套外观都已验证。请确认新版邮件面板是否满足要求。",CreatedAt=DateTime.Today.AddHours(11.5).ToString("o")};
+            var other=new MailItem {Id="5",ThreadId="3",Subject="Windows 安装包已完成回归测试",From="codex",To="human",
+                Incoming=true,CreatedAt=DateTime.Today.AddHours(11.75).ToString("o")};
+            mailEnabled=mailChecked=true;
+            mail=new MailSnapshot { Messages={other,incoming,note,response,sent},Unread={"5","4"} };
+            var prior=new MailSnapshot {Messages={note,response,sent}};
+            var changed=new MailSnapshot {Messages={other,incoming,note,response,sent},Unread={"5"}};
+            if (SameMail(mail,changed) || !SameMail(mail,mail) || Arrivals(null,mail)!=0 ||
+                !ThreadChanged(prior,mail,sent) || ThreadChanged(prior,mail,note) ||
+                Arrivals(prior,mail)!=2 || Arrivals(changed,mail)!=0 || Arrivals(mail,mail)!=0)
+                throw new Exception("Mail arrival or initial baseline mismatch");
+            foreach (var mode in new [] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                expanded=showTodos=showMail=editing=false;
+                Capture(dir,mode+"-mail-bar");
+                expanded=showMail=true;
+                mailView=MailView.All;
+                var allRows=new StackPanel();
+                MailRows(allRows);
+                if (allRows.Children.Count!=3) throw new Exception("Threads were not grouped");
+                mailView=MailView.Inbox;
+                var inboxRows=new StackPanel();
+                MailRows(inboxRows);
+                if (inboxRows.Children.Count!=2) throw new Exception("Inbox includes agent-only conversations");
+                mailView=MailView.All;
+                var list=PreviewFrame();
+                Capture(dir,mode+"-mail",list);
+                mailSelection=incoming;
+                conversation=new System.Collections.Generic.List<MailItem>{ sent,response,incoming };
+                var thread=PreviewFrame();
+                Capture(dir,mode+"-mail-thread",thread);
+                var pair=Row(list,thread);
+                list.VerticalAlignment=thread.VerticalAlignment=VerticalAlignment.Top;
+                Capture(dir,mode+"-mail-overview",pair);
+                ClearThread();
+                if (conversation!=null || mailSelection!=null) throw new Exception("Mail data retained");
+            }
+            mail=prior;
+            expanded=showMail=false;
+            Capture(dir,"mail-zero");
+            expanded=showMail=true;
+            mailView=MailView.Unread;
+            Capture(dir,"mail-empty");
+            mail=null;
+            Capture(dir,"mail-disconnected");
+            mailEnabled=showMail=false;
+        }
+
+        // Verify hit testing on the real template without opening Feishu or
+        // making any changes to the user's inbox.
+        void VerifyInboxTargets(InboxItem item)
+        {
+            var card=(Border)InboxCard(item);
+            card.Measure(new Size(340,Double.PositiveInfinity));
+            card.Arrange(new Rect(0,0,340,card.DesiredSize.Height));
+            card.UpdateLayout();
+            var layer=(Grid)card.Child;
+            var link=(Button)layer.Children[0];
+            AssertTarget(card,link,new Point(40,16));
+            AssertTarget(card,link,new Point(300,16));
+            int buttons=0;
+            foreach (UIElement child in ((StackPanel)layer.Children[1]).Children)
+            {
+                var action=child as Button;
+                if (action==null) continue;
+                var middle=new Point(action.ActualWidth/2,action.ActualHeight/2);
+                AssertTarget(card,action,action.TranslatePoint(middle,card));
+                buttons++;
+            }
+            if (buttons!=3) throw new Exception("Missing preview, ignore or accept control");
+        }
+
+        static void AssertTarget(Border card,Button expected,Point at)
+        {
+            var hit=VisualTreeHelper.HitTest(card,at);
+            var element=hit==null ? null : hit.VisualHit;
+            while (element!=null && !(element is Button))
+                element=VisualTreeHelper.GetParent(element);
+            if (element!=expected) throw new Exception("Wrong inbox click target at "+at);
         }
 
         void Capture(string dir,string name)

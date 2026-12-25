@@ -9,22 +9,32 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using ClawdIsland;
 
-// Build with Hud.cs. The handler never connects to a user's HUD or opens a link.
+// The handler never connects to a user's HUD or opens a link or terminal.
 static class HudTests
 {
     const string Id = "00000000-0000-0000-0000-00000000000a";
+    const string Chat = "https://applink.feishu.cn/client/chat/open?openChatId=oc_a1_B-X&position=103";
+    const string ThreadLink = "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_ab&open_thread_id=omt_A-b_1" +
+                              "&openchatid=oc_ab&openthreadid=omt_A-b_1&thread_position=9";
     sealed class Fake : HttpMessageHandler
     {
         public string Reply, Last;
         public HttpStatusCode Code = HttpStatusCode.OK;
         public Dictionary<string, object> Body;
         public int Calls;
+        public string ExpectedKey;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
             Check(request.RequestUri.GetLeftPart(UriPartial.Authority) == "http://127.0.0.1:23338", "loopback");
             Last = request.Method.Method + " " + request.RequestUri.AbsolutePath;
+            IEnumerable<string> keys;
+            bool hasKey = request.Headers.TryGetValues("X-Clawd-Inbox-Key", out keys);
+            if (Last == "POST /api/inbox/original")
+                Check(hasKey && String.Join(",", keys) == ExpectedKey && request.RequestUri.Query == "", "original key");
+            else
+                Check(!hasKey, "no key outside original endpoint");
             if (request.Content != null)
             {
                 Check(request.Content.Headers.ContentType.MediaType == "application/json", "JSON");
@@ -40,8 +50,123 @@ static class HudTests
         if (!value) throw new Exception(label);
     }
 
+    static void CheckLinks()
+    {
+        var item = new InboxItem();
+        foreach (var url in new[] { Chat, ThreadLink })
+        {
+            item.Url = url;
+            Check(item.Url == url && item.OriginalTarget(true) == url, "unchanged web target");
+            Check(item.OriginalTarget(false) == url.Replace("https:", "feishu:"), "native scheme only");
+        }
+        foreach (var value in new[] {
+            null, "", " " + Chat, Chat + "\n", Chat + "\0", Chat + "&other=1", Chat + "#link",
+            Chat.Replace("https:", "file:"), Chat.Replace("https:", "http:"), Chat.Replace("https:", "feishu:"),
+            Chat.Replace(".cn/", ".cn.example.org/"), Chat.Replace(".cn/", ".cn:443/"),
+            Chat.Replace(".cn/", ".cn@example.org/"), Chat.Replace("chat/open", "chat/../chat/open"),
+            Chat.Replace("chat/open", "chat%2fopen"), Chat.Replace("oc_a1_B-X", "oc_"),
+            Chat.Replace("oc_a1_B-X", "oc_%22"), Chat.Replace("103", "１２３"), Chat.Replace("103", "-1"),
+            ThreadLink.Replace("openchatid=oc_ab", "openchatid=oc_b"),
+            ThreadLink.Replace("openthreadid=omt_A", "openthreadid=omt_B"),
+            ThreadLink.Replace("omt_", "om_"), ThreadLink.Replace("&thread_position=9", ""),
+            Chat + new string('1',2048) })
+        {
+            item.Url = value;
+            Check(item.Url == "" && item.OriginalTarget(false) == "" && item.OriginalTarget(true) == "",
+                  "reject noncanonical original link");
+        }
+    }
+
+    static async Task CheckOriginal()
+    {
+        var fake = new Fake { ExpectedKey = new string('a',64) };
+        var item = new InboxItem { Source = "demo", Version = "v1", Url = Chat };
+        int reads = 0;
+        using (var hud = new Hud(fake, _ => { throw new Exception("unexpected launch"); },
+                                 () => { reads++; return fake.ExpectedKey; }))
+        {
+            fake.Reply = @"{""ok"":true,""text"":""第一行\n第二行"",""origin"":""项目群""}";
+            var original = await hud.OriginalAsync(item);
+            Check(original.Text == "第一行\n第二行" && original.Origin == "项目群", "original response");
+            Check(fake.Last == "POST /api/inbox/original" && fake.Body.Count == 2 &&
+                  (string)fake.Body["source"] == "demo" && (string)fake.Body["version"] == "v1", "original reference only");
+            fake.Reply = @"{""sessions"":[],""todos"":[]}";
+            await hud.ReadAsync();
+            fake.Reply = @"{""ok"":true}";
+            await hud.ReviewAsync(item,false);
+            Check(reads == 1, "only direct requests read key");
+            fake.Reply = @"{""sessions"":[],""todos"":[],""inbox"":[
+                {""source"":""x"",""version"":""1"",""title"":""A"",""url"":{""href"":""https://example.org""}},
+                {""source"":""y"",""version"":""2"",""title"":""B"",""url"":""file:///example""}]}";
+            var malformed = await hud.ReadAsync();
+            Check(malformed.Inbox.Count == 2 && malformed.Inbox.TrueForAll(i => i.Url == ""),
+                  "bad optional URLs do not hide suggestions or become links");
+            fake.ExpectedKey = new string('0',64);
+            fake.Code = HttpStatusCode.Conflict;
+            try { await hud.OriginalAsync(item); throw new Exception("stale original"); }
+            catch (InboxConflictException) { }
+            fake.Code = HttpStatusCode.Forbidden;
+            try { await hud.OriginalAsync(item); throw new Exception("unauthorized original"); }
+            catch (HttpRequestException) { }
+            fake.Code = HttpStatusCode.OK;
+            foreach (var invalid in new[] {
+                @"{""ok"":false,""text"":""text"",""origin"":""chat""}", @"{""ok"":true}",
+                @"{""ok"":true,""origin"":""chat"",""text"":"" ""}", @"{""ok"":true,""origin"":""chat"",""text"":5}",
+                @"{""ok"":true,""text"":""text"",""origin"":null}" })
+            {
+                fake.Reply = invalid;
+                try { await hud.OriginalAsync(item); throw new Exception("incomplete original"); }
+                catch (InvalidDataException) { }
+            }
+            int calls = fake.Calls;
+            foreach (var key in new[] { null, "", new string('g',64), new string('F',64), new string('a',63),
+                                        new string('b',64) + "\n", new string('c',64) + " " })
+            {
+                fake.ExpectedKey = key;
+                try { await hud.OriginalAsync(item); throw new Exception("invalid key"); }
+                catch (InvalidDataException) { }
+            }
+            Check(calls == fake.Calls, "invalid keys do not leave client");
+        }
+    }
+
+    static async Task CheckClaudeFocus()
+    {
+        var fake = new Fake();
+        int requests = 0;
+        string result = "unavailable";
+        bool restore = false;
+        using (var hud = new Hud(fake, _ => { throw new Exception("unexpected link"); }, null, (id,cwd,resume) => {
+            Check(id==Id && cwd==@"C:\项目", "only session id and original working directory");
+            requests++;
+            restore=resume;
+            return Task.FromResult(result);
+        }))
+        {
+            fake.Reply=@"{""sessions"":[{""id"":""claude:00000000-0000-0000-0000-00000000000a"",
+                ""status"":""DONE"",""unread"":true,""workspace"":""项目"",""workspacePath"":""C:\\项目""}],""todos"":[]}";
+            var item=(await hud.ReadAsync()).Sessions[0];
+            int previous=fake.Calls;
+            Check(await hud.FocusAsync(item)=="unavailable" && !restore && requests==1 &&
+                fake.Calls==previous,"failed focus leaves unread unchanged");
+            result="";
+            fake.Reply=@"{""ok"":true}";
+            Check(await hud.FocusAsync(item)=="" && requests==2 && !restore &&
+                fake.Last=="POST /api/session/focus" && (string)fake.Body["workspace"]=="" &&
+                (string)fake.Body["id"]==item.Id,"successful focus only acknowledges this session");
+            item.Unread=false;
+            Check(await hud.FocusAsync(item,true)=="" && restore && requests==3 &&
+                fake.Calls==previous+1,"explicit restore");
+            item.Id+=" & launch";
+            Check(await hud.FocusAsync(item,true)!="" && requests==3,"never route invalid IDs");
+        }
+    }
+
     static async Task Run()
     {
+        await CheckClaudeFocus();
+        CheckLinks();
+        await CheckOriginal();
         var fake = new Fake();
         string launched = null;
         bool accepted = true;
@@ -78,7 +203,8 @@ static class HudTests
               {""id"":""claude:00000000-0000-0000-0000-00000000000a&start"",""status"":""IDLE"",""workspace"":""Example""}
             ],""todos"":[{""id"":5,""due_time"":""09:00"",""inbox_due"":""2027-01-05 09:00""}],
             ""inbox"":[{""source"":""candidate_1"",""version"":""v1"",""title"":""核对验收记录"",""level"":""P0"",
-                         ""due"":""2027-01-06 11:30"",""project"":""项目"",""note"":""核对版本"",""previous"":""旧记录""},
+                         ""due"":""2027-01-06 11:30"",""project"":""项目"",""note"":""核对版本"",""previous"":""旧记录"",
+                         ""url"":""" + Chat + @"""},
                        {""source"":""candidate_2"",""version"":""v2"",""title"":""复盘""},
                        {""source"":""incomplete"",""title"":""缺少版本""},null]}";
             var incoming = await hud.ReadAsync();
@@ -92,6 +218,7 @@ static class HudTests
             Check(incoming.Todos[0].Due == "2027-01-05 09:00" && incoming.Todos.Count == 1 &&
                   incoming.Inbox.Count == 2, "suggestions do not count as todos");
             var item = incoming.Inbox[0];
+            Check(item.Url == Chat && incoming.Inbox[1].Url == "", "optional original URL");
             Check(item.Title == "核对验收记录" && item.Level == "P0" && item.Project == "项目" &&
                   item.Due == "2027-01-06 11:30" && item.Note == "核对版本" && item.Previous == "旧记录", "candidate");
             Check(incoming.Inbox[1].Level == "P1" && incoming.Inbox[1].Previous == "", "candidate defaults");
