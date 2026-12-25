@@ -1,4 +1,4 @@
-# Clawd Island 1.3 for Windows
+# Clawd Island 1.4 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -28,8 +28,8 @@
 | --- | --- |
 | 单击左侧或中部 | 展开会话，待回复或待批准的会话优先展示 |
 | 单击右侧的列表图标 | 直接查看待办 |
-| 单击会话 | 优先使用 Codex 的会话链接，其他情况由 Kit 按项目名查找窗口 |
-| 右键会话 | 将未读标为已读，或复制支持的终端会话恢复命令 |
+| 单击会话 | Claude Code 切回原终端，Codex 桌面会话优先使用会话链接，其他桌面会话交给 Kit 查找项目窗口 |
+| 右键会话 | 标为已读、复制恢复命令，或在原目录恢复已退出的 Claude Code 会话 |
 | 添加任务 | 可在末尾写入时间，如「提交设计稿 16:30」，可切换 P0、P1、P2 和每天重复 |
 | 单击任务 / 右键任务 | 切换完成状态 / 确认后删除 |
 | 单击任务旁的计时器 | 启动 25 分钟专注。到时向 Kit 记录一次，提前结束、退出或升级会丢弃未完成的计时 |
@@ -39,7 +39,7 @@
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | 切换到会话、待办或已连接的邮箱 |
 | 右键系统托盘图标 | 切换外观、复位位置、打开网页面板、查看日报或退出 |
 
-灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。项目名匹配依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。终端命令只在用户选择时复制，不会被自动执行。
+灵动岛每秒读取一次 `http://127.0.0.1:23338/api/state`，计数只包含该接口返回的会话和待办。当前 Kit 最多列出 10 个会话。由 Kit 按项目名匹配的窗口依赖窗口标题，Kit 可能已标记已读，但 Windows 没有切换前台。
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
 
@@ -62,7 +62,13 @@
 
 ## Claude Code 和飞书
 
-需要同时更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support)。安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。请在原终端处理权限请求。右键会话可复制 `claude --resume <会话编号>`，在原项目目录执行。灵动岛不会自动运行终端命令或批准请求。
+需要支持 Claude Code 的 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support)。安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。
+
+### 切回 Claude Code 终端
+
+- 单击 Claude Code 卡片，灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。原终端最小化时会尝试还原。
+- 支持传统控制台及 Windows Terminal。对于 Windows Terminal，会在对应窗口中查找标题唯一匹配的标签页。标签重名、标题被自定义、分屏或系统限制前台切换时，可能需要手动选中。该功能不模拟键盘输入，也不代为批准权限请求。WSL 和编辑器内置终端没有独立的 Windows 控制台时，请手动切换。
+- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。
 
 <img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
 

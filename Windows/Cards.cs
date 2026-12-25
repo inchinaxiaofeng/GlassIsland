@@ -30,6 +30,15 @@ namespace ClawdIsland
             return Epoch.AddSeconds(timestamp).ToLocalTime().ToString("HH:mm");
         }
 
+        void OpenSession(Session s,bool resume=false)
+        {
+            Act(async delegate {
+                string notice=await hud.FocusAsync(s,resume);
+                if (String.IsNullOrEmpty(notice)) Collapse();
+                else Notice(notice);
+            });
+        }
+
         FrameworkElement SessionCard(Session s)
         {
             var p=palette;
@@ -54,7 +63,8 @@ namespace ClawdIsland
             });
             status.Children.Add(label);
             status.Children.Add(Space(4));
-            status.Children.Add(Art.Icon(s.IsCli ? "terminal" : "go",p.Muted,s.IsCli ? 15 : 12,2.4));
+            bool claude=s.Source=="claude" && s.ResumeCommand.Length>0;
+            status.Children.Add(Art.Icon(s.IsCli ? "terminal" : "go",claude?p.Orange:p.Muted,s.IsCli ? 15 : 12,2.4));
             var block=new StackPanel();
             block.Children.Add(Columns(Text(name,12.5,p.Secondary,true),projectText,status));
             var title=Text(s.Title,14,p.Ink,true);
@@ -76,16 +86,15 @@ namespace ClawdIsland
             border.BorderThickness=new Thickness(1);
             border.BorderBrush=s.Unread||waiting?p.Emphasis:p.Line;
             string details=s.Title+(String.IsNullOrWhiteSpace(s.Preview)?"":"\n"+s.Preview);
-            if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
-            var button=ButtonFor(border,details,()=>Act(async delegate {
-                string notice=await hud.FocusAsync(s);
-                if (String.IsNullOrEmpty(notice)) Collapse();
-                else Notice(notice);
-            }),p.Card,14);
+            if (claude) details+="\n单击切回原终端，已退出时可右键恢复会话";
+            else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
+            var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);
             button.Margin=new Thickness(0,0,0,7);
             button.ToolTip=new ToolTip { Content=new TextBlock {
                 Text=details,MaxWidth=380,TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface }};
             var options=new List<Tuple<string,Action>>();
+            if (claude && !String.IsNullOrEmpty(s.WorkspacePath))
+                options.Add(Choice("打开终端，已退出时恢复会话",()=>OpenSession(s,true)));
             if (s.Unread) options.Add(Choice("标为已读",()=>Act(()=>hud.MarkReadAsync(s.Id))));
             if (s.ResumeCommand.Length>0) options.Add(Choice("复制恢复命令",delegate {
                 try { Clipboard.SetText(s.ResumeCommand); Notice("已复制恢复命令"); }

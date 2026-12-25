@@ -13,7 +13,7 @@ if (!(Test-Path -LiteralPath $compiler)) { throw 'Install .NET Framework 4.8 fir
 $out = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
 $app = Join-Path $out 'ClawdIsland.exe'
 $setup = Join-Path $out 'ClawdIsland-Setup.exe'
-$refs = @('PresentationCore','PresentationFramework','WindowsBase') | ForEach-Object { "/r:$framework\WPF\$_.dll" }
+$refs = @('PresentationCore','PresentationFramework','WindowsBase','UIAutomationClient','UIAutomationTypes') | ForEach-Object { "/r:$framework\WPF\$_.dll" }
 $refs += @('/r:System.Xaml.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
 $win = @('/target:winexe',"/win32icon:$PSScriptRoot\Island.ico","/win32manifest:$PSScriptRoot\app.manifest")
 $sources = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File).FullName
@@ -28,10 +28,13 @@ Invoke-IslandCompiler ($refs + $win + @('/main:ClawdIsland.Program',"/out:$app")
 Invoke-IslandCompiler ($win + @("/out:$setup") + $installer)
 
 if ($Test) {
-    foreach ($name in 'Hud','Placement','Mail') {
+    foreach ($name in 'Hud','Placement','Mail','ClaudeResume','ClaudeTerminal') {
         $unit = if ($name -eq 'Placement') { 'Desktop' } elseif ($name -eq 'Mail') { 'AgentMailStore' } else { $name }
         $exe = Join-Path $out "$($name)Tests.exe"
-        Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\$unit.cs","$PSScriptRoot\Tests\$($name)Tests.cs"))
+        $parts = @("$PSScriptRoot\$unit.cs")
+        if ($name -eq 'Hud') { $parts += "$PSScriptRoot\ClaudeTerminal.cs" }
+        if ($name -in 'Hud','ClaudeTerminal') { $parts += "$PSScriptRoot\ClaudeResume.cs" }
+        Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\Tests\$($name)Tests.cs") + $parts)
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "$name tests failed." }
     }

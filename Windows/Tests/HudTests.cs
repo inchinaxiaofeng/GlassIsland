@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using ClawdIsland;
 
-// Build with Hud.cs. The handler never connects to a user's HUD or opens a link.
+// The handler never connects to a user's HUD or opens a link or terminal.
 static class HudTests
 {
     const string Id = "00000000-0000-0000-0000-00000000000a";
@@ -130,8 +130,41 @@ static class HudTests
         }
     }
 
+    static async Task CheckClaudeFocus()
+    {
+        var fake = new Fake();
+        int requests = 0;
+        string result = "unavailable";
+        bool restore = false;
+        using (var hud = new Hud(fake, _ => { throw new Exception("unexpected link"); }, null, (id,cwd,resume) => {
+            Check(id==Id && cwd==@"C:\项目", "only session id and original working directory");
+            requests++;
+            restore=resume;
+            return Task.FromResult(result);
+        }))
+        {
+            fake.Reply=@"{""sessions"":[{""id"":""claude:00000000-0000-0000-0000-00000000000a"",
+                ""status"":""DONE"",""unread"":true,""workspace"":""项目"",""workspacePath"":""C:\\项目""}],""todos"":[]}";
+            var item=(await hud.ReadAsync()).Sessions[0];
+            int previous=fake.Calls;
+            Check(await hud.FocusAsync(item)=="unavailable" && !restore && requests==1 &&
+                fake.Calls==previous,"failed focus leaves unread unchanged");
+            result="";
+            fake.Reply=@"{""ok"":true}";
+            Check(await hud.FocusAsync(item)=="" && requests==2 && !restore &&
+                fake.Last=="POST /api/session/focus" && (string)fake.Body["workspace"]=="" &&
+                (string)fake.Body["id"]==item.Id,"successful focus only acknowledges this session");
+            item.Unread=false;
+            Check(await hud.FocusAsync(item,true)=="" && restore && requests==3 &&
+                fake.Calls==previous+1,"explicit restore");
+            item.Id+=" & launch";
+            Check(await hud.FocusAsync(item,true)!="" && requests==3,"never route invalid IDs");
+        }
+    }
+
     static async Task Run()
     {
+        await CheckClaudeFocus();
         CheckLinks();
         await CheckOriginal();
         var fake = new Fake();

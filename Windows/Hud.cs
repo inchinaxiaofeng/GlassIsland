@@ -32,6 +32,7 @@ namespace ClawdIsland
         public string Title { get; set; }
         public string Preview { get; set; }
         public string Workspace { get; set; }
+        public string WorkspacePath { get; set; }
         public string Source { get; set; }
         public string Status { get; set; }
         public bool Unread { get; set; }
@@ -139,15 +140,18 @@ namespace ClawdIsland
         readonly HttpClient client;
         readonly HttpClient originals;
         readonly Func<string, bool> open;
+        readonly Func<string,string,bool,Task<string>> focusClaude;
         readonly Func<string> readKey;
 
         public Hud() : this(new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false
-        }, OpenCodex, ReadInboxKey) { }
+        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync) { }
 
-        internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null)
+        internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null,
+                     Func<string,string,bool,Task<string>> claude = null)
         {
             open = openThread;
+            focusClaude = claude;
             readKey = inboxKey;
             client = new HttpClient(handler) {
                 BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
@@ -228,7 +232,7 @@ namespace ClawdIsland
                                         id.StartsWith("claude:", StringComparison.Ordinal) ? "claude" : "antigravity");
                 return new Session {
                     Id = id, Title = name, Preview = preview == name ? "" : preview,
-                    Workspace = workspace ?? workspacePath ?? "",
+                    Workspace = workspace ?? workspacePath ?? "", WorkspacePath = workspacePath ?? "",
                     Source = client,
                     Status = lastEvent == "PermissionRequest" ? "WAITING_FOR_APPROVAL" : status,
                     Unread = unread, IsCli = isCLI || client == "claude", UpdatedAt = updatedAt,
@@ -375,11 +379,17 @@ namespace ClawdIsland
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        public async Task<string> FocusAsync(Session session)
+        public async Task<string> FocusAsync(Session session, bool resume = false)
         {
+            var id = session.ConversationId;
+            if (session.Source == "claude" && focusClaude != null && id.Length > 0)
+            {
+                var status = await focusClaude(id, session.WorkspacePath, resume).ConfigureAwait(false);
+                if (status == "" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                return status;
+            }
             if (session.IsCli || session.Source == "claude")
                 return session.ResumeCommand.Length > 0 ? "命令行会话，请右键复制恢复命令" : "请切换到原终端";
-            var id = session.ConversationId;
             if (session.Source == "codex" && id.Length > 0 && open("codex://threads/" + id))
             {
                 // A non-empty workspace would invoke the HUD's window search
