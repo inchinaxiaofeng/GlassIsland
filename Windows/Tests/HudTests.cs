@@ -154,11 +154,15 @@ static class HudTests
             Check(await hud.FocusAsync(item)=="" && requests==2 && !restore &&
                 fake.Last=="POST /api/session/focus" && (string)fake.Body["workspace"]=="" &&
                 (string)fake.Body["id"]==item.Id,"successful focus only acknowledges this session");
-            item.Unread=false;
-            Check(await hud.FocusAsync(item,true)=="" && restore && requests==3 &&
-                fake.Calls==previous+1,"explicit restore");
+            result=ClaudeTerminal.Open(Id, item.WorkspacePath, true, new List<ClaudeTerminal.Record>(), false,
+                row=>{throw new Exception("unexpected window");}, (id,cwd)=>true);
+            Check(!String.IsNullOrEmpty(await hud.FocusAsync(item,true)) && restore && requests==3 &&
+                fake.Calls==previous+1,"launching a new process preserves unread");
+            result="";
+            Check(await hud.FocusAsync(item,true)=="" && restore && requests==4 &&
+                fake.Calls==previous+2,"explicit restore can focus an existing session and acknowledge it");
             item.Id+=" & launch";
-            Check(await hud.FocusAsync(item,true)!="" && requests==3,"never route invalid IDs");
+            Check(await hud.FocusAsync(item,true)!="" && requests==4,"never route invalid IDs");
         }
     }
 

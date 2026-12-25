@@ -12,7 +12,7 @@
   <img src="Previews/light-inbox.png" width="390" alt="浅色飞书待确认事项和今日待办" align="top">
 </p>
 
-本页界面预览均使用模拟数据。Windows 版支持本机 Agent Mail 邮箱，暂未集成 Relay。
+本页界面预览均使用模拟数据。Windows 的 Agent Mail 只读视图随客户端一起构建和更新，回复和确认由独立的邮件工作台处理。Windows 版暂未集成 Relay。
 
 ## 安装
 
@@ -68,7 +68,7 @@
 
 - 单击 Claude Code 卡片，灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。原终端最小化时会尝试还原。
 - 支持传统控制台及 Windows Terminal。对于 Windows Terminal，会在对应窗口中查找标题唯一匹配的标签页。标签重名、标题被自定义、分屏或系统限制前台切换时，可能需要手动选中。该功能不模拟键盘输入，也不代为批准权限请求。WSL 和编辑器内置终端没有独立的 Windows 控制台时，请手动切换。
-- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。
+- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。启动恢复进程会保留未读标记，确认已切回原终端后才自动标为已读。
 
 <img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
 

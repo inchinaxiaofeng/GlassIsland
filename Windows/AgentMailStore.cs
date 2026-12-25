@@ -31,13 +31,24 @@ namespace ClawdIsland
         Dictionary<string,Header> cache=new Dictionary<string,Header>();
         string storeId;
 
-        internal AgentMailStore(string root)
+        static DirectoryInfo LocalDirectory(string root)
         {
             if (String.IsNullOrWhiteSpace(root) || !Regex.IsMatch(root,@"^[a-zA-Z]:[\\/]") ||
                 root.Substring(2).Contains(':') || root.Split('\\','/').Any(s=>s.EndsWith(".") || s.EndsWith(" ")))
                 throw new ArgumentException("Select an absolute local Agent Mail directory.");
-            home=new DirectoryInfo(root);
+            return new DirectoryInfo(root);
+        }
+
+        internal AgentMailStore(string root)
+        {
+            home=LocalDirectory(root);
             for (var dir=home;dir!=null;dir=dir.Parent) parents.Push(dir);
+        }
+
+        internal bool MatchesHome(string path)
+        {
+            return String.Equals(home.FullName.TrimEnd('\\'),LocalDirectory(path).FullName.TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase);
         }
 
         static bool Plain(FileSystemInfo entry)

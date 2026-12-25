@@ -28,7 +28,7 @@ static class ClaudeTerminalTests
         Func<bool,bool,string> open=(resume,uncertain)=>ClaudeTerminal.Open(Key,@"C:\Test",resume,found,uncertain,
             m=>{ focuses++; return "focus"; },(id,path)=>{ starts++; return id==Key && path==@"C:\Test"; });
         Check(open(false,false)!="" && open(true,true)!="" && starts==0,"missing or indeterminate won't auto launch");
-        Check(open(true,false)=="" && starts==1,"explicit resume");
+        Check(!String.IsNullOrEmpty(open(true,false)) && starts==1,"starting a resume is not confirmed focus");
         found.Add(row);
         Check(open(true,false)=="focus" && open(false,true)=="focus" && focuses==2 && starts==1,"live session wins");
         found.Add(row);
