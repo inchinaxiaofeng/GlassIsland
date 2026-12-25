@@ -65,6 +65,9 @@ namespace ClawdIsland
             {"tray","M2,13 L6,5 Q6.5,4 8,4 H16 Q17.5,4 18,5 L22,13 V18 Q22,20 20,20 H4 Q2,20 2,18 Z M2,13 H8 Q8,16 12,16 Q16,16 16,13 H22"},
             {"list","M12,6 H22 M12,17 H22 M2,6 A3.4,3.4 0 1 1 8.8,6 A3.4,3.4 0 1 1 2,6 M2,17 A3.4,3.4 0 1 1 8.8,17 A3.4,3.4 0 1 1 2,17 M4,6 L5,7 7,5"},
             {"chat","M3,7 Q3,3 7,3 H17 Q21,3 21,7 V14 Q21,18 17,18 H11 L6,22 V18 Q3,18 3,14 Z"},
+            {"plane","M2,10 L22,2 L15,22 L10,14 Z M10,14 L22,2"},
+            {"terminal","M3,6 L9,12 L3,18 M12,18 H21"},
+            {"down","M5,9 L12,16 L19,9"},
             {"up","M5,15 L12,8 L19,15"},
             {"plus","M12,4 V20 M4,12 H20"},
             {"close","M6,6 L18,18 M6,18 L18,6"},
@@ -122,6 +125,7 @@ namespace ClawdIsland
         public bool Dark;
         public Brush Ink, Secondary, Muted, Line, Emphasis, Card, Hover, Selection, Field, Glass, Rim;
         public Brush Orange, Amber, Green, Red, OrangeTint, GreenTint, GreyTint;
+        public Brush Blue, BlueTint;
         public Palette(bool dark)
         {
             Dark=dark;
@@ -141,6 +145,8 @@ namespace ClawdIsland
             OrangeTint=Color("24F97423","31FD8A35");
             GreenTint=Color("1A00A880","202EE8AB");
             GreyTint=Color("10080B16","14FFFFFF");
+            Blue=Color("205FBC","8EC0FF");
+            BlueTint=Color("183777EA","23518DEE");
             // An opaque-enough base keeps text legible even above busy editors.
             Glass = dark ? Art.Vertical("FA363840","FA24262D","FA202128") :
                 Art.Vertical("FAFAFCFF","F4EDF1F7","F7E6EBF2");

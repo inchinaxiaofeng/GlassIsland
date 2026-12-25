@@ -70,6 +70,42 @@ static class HudTests
             var t = data.Todos[0];
             Check(t.Id == 1 && t.Title == "复盘" && t.Priority == "P0" && t.Done && t.Daily &&
                   t.Due == "18:00" && t.DueState == "soon", "task");
+            Check(data.Inbox.Count == 0, "old HUD without inbox");
+
+            fake.Reply = @"{""sessions"":[
+              {""id"":""claude:00000000-0000-0000-0000-00000000000a"",""source"":""claude"",""status"":""RUNNING"",
+               ""workspace"":""Example"",""isCLI"":true,""unread"":true},
+              {""id"":""claude:00000000-0000-0000-0000-00000000000a&start"",""status"":""IDLE"",""workspace"":""Example""}
+            ],""todos"":[{""id"":5,""due_time"":""09:00"",""inbox_due"":""2027-01-05 09:00""}],
+            ""inbox"":[{""source"":""candidate_1"",""version"":""v1"",""title"":""核对验收记录"",""level"":""P0"",
+                         ""due"":""2027-01-06 11:30"",""project"":""项目"",""note"":""核对版本"",""previous"":""旧记录""},
+                       {""source"":""candidate_2"",""version"":""v2"",""title"":""复盘""},
+                       {""source"":""incomplete"",""title"":""缺少版本""},null]}";
+            var incoming = await hud.ReadAsync();
+            var cli = incoming.Sessions[0];
+            var bad = incoming.Sessions[1];
+            var calls = fake.Calls;
+            Check(cli.IsCli && cli.Source == "claude" && cli.ResumeCommand == "claude --resume " + Id, "claude CLI");
+            Check(bad.IsCli && bad.Source == "claude" && bad.ResumeCommand == "", "claude invalid id");
+            Check(await hud.FocusAsync(cli) != "" && await hud.FocusAsync(bad) != "" &&
+                  fake.Calls == calls && launched == null, "no CLI launch or implicit read");
+            Check(incoming.Todos[0].Due == "2027-01-05 09:00" && incoming.Todos.Count == 1 &&
+                  incoming.Inbox.Count == 2, "suggestions do not count as todos");
+            var item = incoming.Inbox[0];
+            Check(item.Title == "核对验收记录" && item.Level == "P0" && item.Project == "项目" &&
+                  item.Due == "2027-01-06 11:30" && item.Note == "核对版本" && item.Previous == "旧记录", "candidate");
+            Check(incoming.Inbox[1].Level == "P1" && incoming.Inbox[1].Previous == "", "candidate defaults");
+            fake.Reply = @"{""ok"":true}";
+            await hud.ReviewAsync(item,true);
+            Check(fake.Last == "POST /api/inbox/accept" && fake.Body.Count == 2 &&
+                  (string)fake.Body["source"] == "candidate_1" && (string)fake.Body["version"] == "v1", "accept");
+            await hud.ReviewAsync(incoming.Inbox[1],false);
+            Check(fake.Last == "POST /api/inbox/ignore" && fake.Body.Count == 2 &&
+                  (string)fake.Body["source"] == "candidate_2" && (string)fake.Body["version"] == "v2", "ignore");
+            fake.Code = HttpStatusCode.Conflict;
+            try { await hud.ReviewAsync(item,true); throw new Exception("stale suggestion accepted"); }
+            catch (InboxConflictException) { }
+            fake.Code = HttpStatusCode.OK;
 
             fake.Reply = @"{""ok"":true}";
             await hud.AddAsync(" 计划 \"A\" 🎯 18:00 ", "P2", true);

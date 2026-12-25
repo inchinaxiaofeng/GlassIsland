@@ -103,14 +103,16 @@ namespace ClawdIsland
 
         static Tuple<string,Action> Choice(string label,Action fn) { return Tuple.Create(label,fn); }
 
-        FrameworkElement Signal(FrameworkElement symbol,int count,bool highlight,string label)
+        static int CountPadding(int count) { return count>99 ? 16 : count>9 ? 6 : 0; }
+
+        FrameworkElement Signal(FrameworkElement symbol,int count,bool highlight,string label,bool review=false)
         {
             var p=palette;
-            var value=Text(Number(count),14,highlight ? p.Amber : p.Ink,true);
+            var value=Text(Number(count),14,review ? p.Blue : highlight ? p.Amber : p.Ink,true);
             var pair=Row(symbol,Space(5),value);
             pair.HorizontalAlignment=HorizontalAlignment.Center;
-            var badge=Box(pair,highlight ? p.OrangeTint : Brushes.Transparent,14);
-            badge.Width=45+(count>99 ? 16 : count>9 ? 6 : 0);
+            var badge=Box(pair,review ? p.BlueTint : highlight ? p.OrangeTint : Brushes.Transparent,14);
+            badge.Width=45+CountPadding(count);
             badge.Height=26;
             badge.VerticalAlignment=VerticalAlignment.Center;
             if (highlight) { badge.BorderThickness=new Thickness(1); badge.BorderBrush=p.Color("44DB7208","65FFA65F"); }
@@ -125,12 +127,18 @@ namespace ClawdIsland
             int active=state.Sessions.Count(Active);
             int unread=state.Sessions.Count(s=>s.Unread);
             int tasks=state.Todos.Count(t=>!t.Done);
+            FrameworkElement taskBadge=null;
             var bar=Row();
             bar.HorizontalAlignment=HorizontalAlignment.Center;
             if (online && waiting>0)
             {
-                var bubble=Box(Text("?"+Number(waiting),12,Brushes.White,true),p.Emphasis,12);
-                bubble.Padding=new Thickness(5,1,5,2);
+                var question=Text("?",11,Brushes.White,true);
+                question.HorizontalAlignment=HorizontalAlignment.Center;
+                question.Margin=new Thickness(0,0,0,3);
+                var mark=new Grid();
+                mark.Children.Add(Art.Icon("chat",p.Emphasis,21,1.6));
+                mark.Children.Add(question);
+                var bubble=Row(mark,Space(3),Text(Number(waiting),14,p.Orange,true));
                 bubble.ToolTip=waiting+" 个会话等待处理";
                 bar.Children.Add(bubble);
             }
@@ -147,7 +155,10 @@ namespace ClawdIsland
             {
                 bar.Children.Add(Signal(Art.Wave(active>0 ? p.Orange : p.Secondary,active>0),active,false,"运行中"));
                 bar.Children.Add(Signal(Art.Icon("tray",unread>0?p.Amber:p.Secondary,17,2.1),unread,unread>0,"未读"));
-                bar.Children.Add(Signal(Art.Icon("list",p.Secondary,16,2.35),tasks,false,"待办"));
+                taskBadge=Signal(Art.Icon("list",p.Secondary,16,2.35),tasks,false,"待办");
+                bar.Children.Add(taskBadge);
+                if (state.Inbox.Count>0)
+                    bar.Children.Add(Signal(Art.Icon("plane",p.Blue,16,2.3),state.Inbox.Count,false,"飞书待确认",true));
             }
             if (focusId!=0)
             {
@@ -159,7 +170,7 @@ namespace ClawdIsland
             }
             var handle=Box(bar,Brushes.Transparent,19);
             AutomationProperties.SetName(handle,"Clawd Island，单击展开，拖动定位");
-            Handle(handle,point=>Expand(online && point.X>=handle.ActualWidth-(focusId==0?52:108)));
+            Handle(handle,point=>Expand(taskBadge!=null && point.X>=taskBadge.TranslatePoint(new Point(),handle).X));
             Popup(handle,Choice("查看会话",()=>Expand(false)),Choice("查看待办",()=>Expand(true)),
                 Choice("日报中心",()=>OpenPage(true)),Choice("回到屏幕顶部",()=>desktop.Reset()),
                 Choice("退出灵动岛",Close));
@@ -180,7 +191,15 @@ namespace ClawdIsland
                 bool selected=todos==showTodos;
                 var text=Text(label,12.5,selected?p.Ink:p.Secondary,true);
                 text.Margin=new Thickness(10,4,10,5);
-                return ButtonFor(text,label,()=>{ editing=false; Expand(todos); },selected ? p.Selection : Brushes.Transparent,10);
+                FrameworkElement contents=text;
+                if (online && todos && state.Inbox.Count>0)
+                {
+                    text.Margin=new Thickness(9,4,5,5);
+                    contents=Row(text,new Border {Width=6,Height=6,CornerRadius=new CornerRadius(3),
+                        Background=p.Blue,Margin=new Thickness(0,0,8,0)});
+                    label+="，飞书待确认 "+state.Inbox.Count;
+                }
+                return ButtonFor(contents,label,()=>{ editing=false; Expand(todos); },selected ? p.Selection : Brushes.Transparent,10);
             };
             var tabs=Box(Row(tab(false),tab(true)),p.GreyTint,12);
             tabs.Padding=new Thickness(2);
@@ -247,10 +266,13 @@ namespace ClawdIsland
                 panel.Children.Add(alert);
             }
             var rows=new StackPanel();
-            if (!online || (showTodos ? state.Todos.Count==0 : state.Sessions.Count==0))
+            if (!online || (showTodos ? state.Todos.Count==0 && state.Inbox.Count==0 : state.Sessions.Count==0))
                 rows.Children.Add(Empty());
             else if (showTodos)
+            {
+                if (state.Inbox.Count>0) AddInbox(rows);
                 foreach (var t in state.Todos.OrderBy(x=>x.Done)) rows.Children.Add(TodoCard(t));
+            }
             else
                 foreach (var s in state.Sessions.OrderByDescending(Waiting)) rows.Children.Add(SessionCard(s));
             if (rows.Children.Count>0) ((FrameworkElement)rows.Children[rows.Children.Count-1]).Margin=new Thickness(0);

@@ -41,7 +41,7 @@ namespace ClawdIsland
             mark.Margin=new Thickness(0,1,9,0);
             mark.VerticalAlignment=VerticalAlignment.Top;
 
-            var name=s.Source=="codex" ? "Codex" : "Antigravity";
+            var name=s.Source=="codex" ? "Codex" : s.Source=="claude" ? "Claude Code" : "Antigravity";
             if (s.IsCli) name+=" · CLI";
             string project=(s.Workspace??"").TrimEnd('\\','/').Split('\\','/').Last();
             if (project=="-") project="";
@@ -54,7 +54,7 @@ namespace ClawdIsland
             });
             status.Children.Add(label);
             status.Children.Add(Space(4));
-            status.Children.Add(Art.Icon("go",p.Muted,12,2.4));
+            status.Children.Add(Art.Icon(s.IsCli ? "terminal" : "go",p.Muted,s.IsCli ? 15 : 12,2.4));
             var block=new StackPanel();
             block.Children.Add(Columns(Text(name,12.5,p.Secondary,true),projectText,status));
             var title=Text(s.Title,14,p.Ink,true);
@@ -76,6 +76,7 @@ namespace ClawdIsland
             border.BorderThickness=new Thickness(1);
             border.BorderBrush=s.Unread||waiting?p.Emphasis:p.Line;
             string details=s.Title+(String.IsNullOrWhiteSpace(s.Preview)?"":"\n"+s.Preview);
+            if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>Act(async delegate {
                 string notice=await hud.FocusAsync(s);
                 if (String.IsNullOrEmpty(notice)) Collapse();
@@ -92,6 +93,92 @@ namespace ClawdIsland
             }));
             if (options.Count>0) Popup(button,options.ToArray());
             return button;
+        }
+
+        void AddInbox(StackPanel rows)
+        {
+            var p=palette;
+            string label="飞书待确认  "+state.Inbox.Count;
+            var heading=Columns(Row(Art.Icon("plane",p.Blue,16,2.2),Space(7)),
+                Text(label,13,p.Blue,true),Art.Icon(inboxOpen?"up":"down",p.Blue,15,2.2));
+            heading.Margin=new Thickness(6,4,8,5);
+            var disclosure=ButtonFor(heading,(inboxOpen?"收起":"展开")+label,delegate {
+                inboxOpen=!inboxOpen;
+                scroll=null;
+                Render(false);
+            },Brushes.Transparent,9,p.BlueTint);
+            disclosure.Margin=new Thickness(0,0,0,5);
+            rows.Children.Add(disclosure);
+            if (inboxOpen)
+            {
+                // Bound the initial number of controls even for a large backlog.
+                foreach (var item in state.Inbox.Take(inboxLimit))
+                    rows.Children.Add(InboxCard(item));
+                if (state.Inbox.Count>inboxLimit)
+                {
+                    var more=Text("更多待确认事项  ·  剩余 "+(state.Inbox.Count-inboxLimit)+" 项",12,p.Blue,true);
+                    more.HorizontalAlignment=HorizontalAlignment.Center;
+                    more.Margin=new Thickness(4,6,4,7);
+                    rows.Children.Add(ButtonFor(more,more.Text,delegate { inboxLimit+=InboxPage; Render(false); }));
+                }
+            }
+            if (state.Todos.Count>0)
+            {
+                var tasks=Text("今日待办",12.5,p.Secondary,true);
+                tasks.Margin=new Thickness(6,4,0,7);
+                rows.Children.Add(tasks);
+            }
+        }
+
+        FrameworkElement InboxCard(InboxItem item)
+        {
+            var p=palette;
+            bool update=!String.IsNullOrWhiteSpace(item.Previous);
+            var block=new StackPanel { Margin=new Thickness(11,9,10,9) };
+            var title=Text(item.Title,14,p.Ink,true);
+            title.TextWrapping=TextWrapping.Wrap;
+            title.MaxHeight=42;
+            block.Children.Add(title);
+            var detail=new List<string> {item.Title};
+            if (update)
+            {
+                string prior="将更新「"+item.Previous+"」";
+                var original=Text(prior,12,p.Amber);
+                original.Margin=new Thickness(0,3,0,0);
+                detail.Add(prior);
+                block.Children.Add(original);
+            }
+            string note=String.Join(" · ",new[]{item.Project,item.Note}.Where(v=>!String.IsNullOrWhiteSpace(v)));
+            if (note.Length>0)
+            {
+                detail.Add(note);
+                var sub=Text(note,12,p.Secondary);
+                sub.Margin=new Thickness(0,3,0,0);
+                block.Children.Add(sub);
+            }
+            block.ToolTip=new ToolTip {Content=new TextBlock {Text=String.Join("\n",detail),MaxWidth=380,
+                TextWrapping=TextWrapping.Wrap,FontSize=13,FontFamily=Art.Typeface}};
+            var priority=Text(item.Level,11.5,item.Level=="P0"?p.Red:item.Level=="P1"?p.Amber:p.Muted,true);
+            priority.Margin=new Thickness(0,0,8,0);
+            var due=Text(item.Due,12,p.Secondary);
+            if (!String.IsNullOrWhiteSpace(item.Due)) due.ToolTip=item.Due;
+            var dismiss=Text("忽略",12.5,p.Secondary,true);
+            dismiss.Margin=new Thickness(9,5,9,5);
+            var ignore=ButtonFor(dismiss,"忽略这条建议",()=>Act(()=>hud.ReviewAsync(item,false)));
+            string label=update?"更新待办":"加入待办";
+            var confirm=Row(Art.Icon(update?"check":"plus",Brushes.White,14,2.5),Space(4),
+                            Text(label,12.5,Brushes.White,true));
+            confirm.Margin=new Thickness(10,5,11,5);
+            var accept=ButtonFor(confirm,label,()=>Act(()=>hud.ReviewAsync(item,true)),
+                Art.Brush("2866C6"),14,Art.Brush("1E54AB"));
+            var actions=Columns(priority,due,Row(ignore,Space(5),accept));
+            actions.Margin=new Thickness(0,7,0,0);
+            block.Children.Add(actions);
+            var card=Box(block,p.BlueTint,14);
+            card.BorderBrush=p.Color("363D75D6","5077B1FF");
+            card.BorderThickness=new Thickness(1);
+            card.Margin=new Thickness(0,0,0,7);
+            return card;
         }
 
         FrameworkElement TodoCard(Todo t)

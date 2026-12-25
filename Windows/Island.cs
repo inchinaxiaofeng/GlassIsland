@@ -32,6 +32,9 @@ namespace ClawdIsland
         int focusId;
         DateTime deadline;
         bool editing, daily;
+        bool inboxOpen=true;
+        const int InboxPage=4;
+        int inboxLimit=InboxPage;
         string draft = "", priority = "P1";
 
         internal Island()
@@ -95,12 +98,14 @@ namespace ClawdIsland
             return a.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt})
                 .SequenceEqual(b.Sessions.Select(s=>new {s.Id,s.Unread,s.Status,s.Title,s.Preview,s.Workspace,s.IsCli,s.Source,s.StartedAt}))
               && a.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState})
-                .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}));
+                .SequenceEqual(b.Todos.Select(t=>new {t.Id,t.Title,t.Daily,t.Done,t.Due,t.Priority,t.DueState}))
+              && a.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous})
+                .SequenceEqual(b.Inbox.Select(t=>new {t.Source,t.Version,t.Title,t.Level,t.Project,t.Note,t.Due,t.Previous}));
         }
 
         static bool NewSignal(Snapshot a, Snapshot b)
         {
-            return b.Sessions.Any(s=>a.Sessions.Any(prev=>prev.Id==s.Id &&
+            return b.Inbox.Count>a.Inbox.Count || b.Sessions.Any(s=>a.Sessions.Any(prev=>prev.Id==s.Id &&
                 ((!prev.Unread && s.Unread) || (!Waiting(prev) && Waiting(s)) ||
                  (Active(prev) && (s.Status=="DONE" || s.Status=="ERROR")))) ||
                  ((s.Unread || Waiting(s)) && a.Sessions.All(prev=>prev.Id!=s.Id)));
@@ -186,6 +191,7 @@ namespace ClawdIsland
                 await action();
                 if (!closed && success!=null) success();
             }
+            catch (InboxConflictException) { Notice("事项已变化、已处理或重名，请核对最新列表"); }
             catch (Exception) { Notice("操作未确认，请检查面板状态"); }
             try { if (!closed) await RefreshState(true); }
             finally { working=false; }
@@ -194,6 +200,7 @@ namespace ClawdIsland
         internal void Expand(bool todos)
         {
             bool opening=!expanded;
+            if (opening) { inboxOpen=true; inboxLimit=InboxPage; }
             if (opening || todos!=showTodos) scroll=null;
             expanded=true;
             showTodos=todos;
@@ -270,8 +277,10 @@ namespace ClawdIsland
             runningClocks.Clear();
             var p=palette;
             int extra=online ? new[]{state.Sessions.Count(Active),state.Sessions.Count(s=>s.Unread),
-                state.Todos.Count(t=>!t.Done)}.Sum(n=>n>99?16:n>9?6:0) : 0;
-            if (online && state.Sessions.Count(Waiting)>9) extra+=18;
+                state.Todos.Count(t=>!t.Done)}.Sum(n=>CountPadding(n)) : 0;
+            int waiting=state.Sessions.Count(Waiting);
+            if (online && waiting>0) extra+=10+CountPadding(waiting);
+            if (online && state.Inbox.Count>0) extra+=45+CountPadding(state.Inbox.Count);
             double width=expanded ? (wide ? 516 : 390) : 176+extra+(focusId==0?0:56);
             if (desktop!=null) width=Math.Min(width,Math.Max(290,desktop.MaximumWidth-20));
             double maxHeight=desktop==null ? 650 : Math.Max(210,desktop.MaximumHeight-36);
@@ -311,7 +320,8 @@ namespace ClawdIsland
                     TimeSpan.FromMilliseconds(155)){ BeginTime=TimeSpan.FromMilliseconds(expanded ? 80 : 0) });
             }
             if (tray!=null) tray.Text=online ? "Clawd Island  ·  "+state.Sessions.Count(Active)+" 运行中   "+
-                state.Sessions.Count(s=>s.Unread)+" 未读   "+state.Todos.Count(t=>!t.Done)+" 待办" : "Clawd Island · 未连接";
+                state.Sessions.Count(s=>s.Unread)+" 未读   "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
+                (state.Inbox.Count>0?"   "+Number(state.Inbox.Count)+" 待确认":"") : "Clawd Island · 未连接";
         }
     }
 }

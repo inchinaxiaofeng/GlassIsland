@@ -16,11 +16,13 @@ namespace ClawdIsland
     {
         public List<Session> Sessions { get; set; }
         public List<Todo> Todos { get; set; }
+        public List<InboxItem> Inbox { get; set; }
 
         public Snapshot()
         {
             Sessions = new List<Session>();
             Todos = new List<Todo>();
+            Inbox = new List<InboxItem>();
         }
     }
 
@@ -43,8 +45,8 @@ namespace ClawdIsland
             get
             {
                 var raw = Id ?? "";
-                if (Source == "codex" && raw.StartsWith("codex:", StringComparison.Ordinal))
-                    raw = raw.Substring(6);
+                if ((Source == "codex" || Source == "claude") && raw.StartsWith(Source + ":", StringComparison.Ordinal))
+                    raw = raw.Substring(Source.Length + 1);
                 Guid id;
                 return raw.Length == 36 && Guid.TryParseExact(raw, "D", out id) ? id.ToString("D") : "";
             }
@@ -57,6 +59,7 @@ namespace ClawdIsland
                 var id = ConversationId;
                 if (id.Length == 0) return "";
                 if (Source == "codex") return "codex resume " + id;
+                if (Source == "claude") return "claude --resume " + id;
                 return Source == "antigravity" ? "agy --conversation " + id : "";
             }
         }
@@ -72,6 +75,20 @@ namespace ClawdIsland
         public bool Done { get; set; }
         public bool Daily { get; set; }
     }
+
+    public sealed class InboxItem
+    {
+        public string Source { get; set; }
+        public string Version { get; set; }
+        public string Title { get; set; }
+        public string Level { get; set; }
+        public string Project { get; set; }
+        public string Note { get; set; }
+        public string Due { get; set; }
+        public string Previous { get; set; }
+    }
+
+    internal sealed class InboxConflictException : InvalidOperationException { }
 
     public sealed class Hud : IDisposable
     {
@@ -100,6 +117,7 @@ namespace ClawdIsland
         {
             public SessionRow[] sessions { get; set; }
             public TodoRow[] todos { get; set; }
+            public InboxRow[] inbox { get; set; }
         }
 
         sealed class SessionRow
@@ -144,12 +162,14 @@ namespace ClawdIsland
                 var preview = Clean(requestPreview ?? task);
                 if (name.Length == 0) name = preview;
                 if (name.Length == 0) name = "会话 " + id.Substring(Math.Max(0, id.Length - 8));
+                var client = source ?? (id.StartsWith("codex:", StringComparison.Ordinal) ? "codex" :
+                                        id.StartsWith("claude:", StringComparison.Ordinal) ? "claude" : "antigravity");
                 return new Session {
                     Id = id, Title = name, Preview = preview == name ? "" : preview,
                     Workspace = workspace ?? workspacePath ?? "",
-                    Source = source ?? (id.StartsWith("codex:", StringComparison.Ordinal) ? "codex" : "antigravity"),
+                    Source = client,
                     Status = lastEvent == "PermissionRequest" ? "WAITING_FOR_APPROVAL" : status,
-                    Unread = unread, IsCli = isCLI, UpdatedAt = updatedAt,
+                    Unread = unread, IsCli = isCLI || client == "claude", UpdatedAt = updatedAt,
                     StartedAt = statusSince > 0 ? statusSince : updatedAt
                 };
             }
@@ -161,9 +181,22 @@ namespace ClawdIsland
             public string title { get; set; }
             public string priority { get; set; }
             public string due_time { get; set; }
+            public string inbox_due { get; set; }
             public string due_state { get; set; }
             public string status { get; set; }
             public int is_daily { get; set; }
+        }
+
+        sealed class InboxRow
+        {
+            public string source { get; set; }
+            public string version { get; set; }
+            public string title { get; set; }
+            public string level { get; set; }
+            public string project { get; set; }
+            public string note { get; set; }
+            public string due { get; set; }
+            public string previous { get; set; }
         }
 
         public async Task<Snapshot> ReadAsync()
@@ -180,9 +213,21 @@ namespace ClawdIsland
                 if (row != null && row.id > 0)
                     snapshot.Todos.Add(new Todo {
                         Id = row.id, Title = row.title ?? "", Priority = row.priority ?? "P1",
-                        Due = row.due_time ?? "", DueState = row.due_state ?? "",
+                        Due = String.IsNullOrWhiteSpace(row.inbox_due) ? row.due_time ?? "" : row.inbox_due,
+                        DueState = row.due_state ?? "",
                         Done = row.status == "done", Daily = row.is_daily != 0
                     });
+            // Older HUDs have no inbox. Never offer a mutation without both
+            // identifiers for the exact suggestion the user has reviewed.
+            if (state.inbox != null)
+                foreach (var row in state.inbox)
+                    if (row != null && !String.IsNullOrWhiteSpace(row.title) &&
+                        !String.IsNullOrWhiteSpace(row.source) && !String.IsNullOrWhiteSpace(row.version))
+                        snapshot.Inbox.Add(new InboxItem {
+                            Source = row.source, Version = row.version, Title = row.title,
+                            Level = row.level ?? "P1", Project = row.project ?? "", Note = row.note ?? "",
+                            Due = row.due ?? "", Previous = row.previous ?? ""
+                        });
             return snapshot;
         }
 
@@ -194,10 +239,20 @@ namespace ClawdIsland
             using (var content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json"))
             using (var response = await client.PostAsync(path, content).ConfigureAwait(false))
             {
+                if (response.StatusCode == System.Net.HttpStatusCode.Conflict &&
+                    path.StartsWith("inbox/", StringComparison.Ordinal)) throw new InboxConflictException();
                 response.EnsureSuccessStatusCode();
                 var reply = json.Deserialize<Reply>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
                 if (reply == null || !reply.ok) throw new InvalidDataException("面板未确认本次操作");
             }
+        }
+
+        public Task ReviewAsync(InboxItem item, bool accept)
+        {
+            if (item == null || String.IsNullOrWhiteSpace(item.Source) || String.IsNullOrWhiteSpace(item.Version))
+                throw new ArgumentException("待确认事项标识不完整");
+            return PostAsync(accept ? "inbox/accept" : "inbox/ignore",
+                             new { source = item.Source, version = item.Version });
         }
 
         public Task AddAsync(string title, string priority, bool daily)
@@ -226,7 +281,7 @@ namespace ClawdIsland
 
         public async Task<string> FocusAsync(Session session)
         {
-            if (session.IsCli)
+            if (session.IsCli || session.Source == "claude")
                 return session.ResumeCommand.Length > 0 ? "命令行会话，请右键复制恢复命令" : "请切换到原终端";
             var id = session.ConversationId;
             if (session.Source == "codex" && id.Length > 0 && open("codex://threads/" + id))

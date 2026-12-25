@@ -1,4 +1,4 @@
-# Clawd Island for Windows
+# Clawd Island 1.1 for Windows
 
 在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。Windows 客户端使用 WPF 绘制半透明渐变、内沿高光和阴影，支持浅色和深色外观。
 
@@ -8,8 +8,8 @@
 </picture>
 
 <p>
-  <img src="Previews/dark-sessions.png" width="390" alt="深色会话列表和运行计时" align="top">
-  <img src="Previews/light-tasks.png" width="390" alt="浅色待办列表和专注计时按钮" align="top">
+  <img src="Previews/dark-claude.png" width="390" alt="深色 Claude Code 待批准会话和运行计时" align="top">
+  <img src="Previews/light-inbox.png" width="390" alt="浅色飞书待确认事项和今日待办" align="top">
 </p>
 
 以上预览使用模拟数据。Windows 版暂未集成 macOS 的 Agent Mail Float 和 Relay。
@@ -42,9 +42,17 @@
 
 如果启动时连不上面板，灵动岛会尝试调用一次已安装的 `agy-start.cmd --no-open`。断开后会继续检查连接，也可以单击「启动并重连」。退出灵动岛不会关闭 Kit。日报按钮打开 [本机日报中心](http://127.0.0.1:23338/reports/)。
 
+## Claude Code 和飞书
+
+需要同时更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support)。安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。请在原终端处理权限请求。右键会话可复制 `claude --resume <会话编号>`，在原项目目录执行。灵动岛不会自动运行终端命令或批准请求。
+
+<img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
+
+开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
+
 ## 更新与卸载
 
-再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。便携运行可直接使用构建产物 `ClawdIsland.exe`。
+再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。如需停止飞书整理，单独运行 `clawd-inbox disable`。便携运行可直接使用构建产物 `ClawdIsland.exe`。
 
 安装程序支持 `--quiet` 静默运行、`--no-start` 安装后暂不启动和 `--uninstall` 卸载。静默运行成功返回 0，失败返回 1。主程序支持 `--quit` 关闭当前会话中的灵动岛。
 
