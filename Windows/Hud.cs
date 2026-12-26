@@ -177,23 +177,27 @@ namespace ClawdIsland
         readonly Func<string,string,bool,Task<string>> focusClaude;
         readonly Func<string> readKey;
         readonly Func<string,string,string,bool,Task<string>> focusClient;
+        readonly Func<string,Task<string>> focusAntigravity;
         readonly Func<Dictionary<string,string>> backgroundJobs;
         Dictionary<string,string> jobs;
         DateTime nextScan;
 
         public Hud() : this(new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = false, UseCookies = false
-        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync, ClaudeTerminal.BackgroundJobs, AgentTerminal.OpenAsync) { }
+        }, OpenCodex, ReadInboxKey, ClaudeTerminal.FocusAsync, ClaudeTerminal.BackgroundJobs, AgentTerminal.OpenAsync,
+           AntigravityWindow.FocusAsync) { }
 
         internal Hud(HttpMessageHandler handler, Func<string, bool> openThread, Func<string> inboxKey = null,
                      Func<string,string,bool,Task<string>> claude = null,
                      Func<Dictionary<string,string>> listJobs = null,
-                     Func<string,string,string,bool,Task<string>> terminal = null)
+                     Func<string,string,string,bool,Task<string>> terminal = null,
+                     Func<string,Task<string>> antigravity = null)
         {
             open = openThread;
             focusClaude = claude;
             backgroundJobs = listJobs;
             focusClient = terminal;
+            focusAntigravity = antigravity;
             readKey = inboxKey;
             client = new HttpClient(handler) {
                 BaseAddress = new Uri("http://127.0.0.1:23338/api/"),
@@ -490,6 +494,12 @@ namespace ClawdIsland
                 // and could steal focus back from the requested conversation.
                 if (session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
                 return "";
+            }
+            if (session.Source == "antigravity" && focusAntigravity != null && id.Length > 0)
+            {
+                var status = await focusAntigravity(id).ConfigureAwait(false);
+                if (status == "" && session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                return status;
             }
             if (String.IsNullOrWhiteSpace(session.Workspace) || session.Workspace == "-")
                 return "未找到可切换的项目窗口";
