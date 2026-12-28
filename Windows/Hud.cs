@@ -479,7 +479,7 @@ namespace ClawdIsland
                 }
                 if (session.Source!="codex" || !open("codex://threads/"+id))
                     return "无法打开原会话，请右键复制恢复命令";
-                if (session.Unread) await MarkReadAsync(session.Id).ConfigureAwait(false);
+                // The desktop link was accepted, but the CLI session was not focused.
                 return "";
             }
             if (session.IsCli || session.Source == "claude")

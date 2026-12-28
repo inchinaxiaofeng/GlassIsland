@@ -286,13 +286,16 @@ namespace ClawdIsland
                 if (row.kind=="bg")
                 {
                     if (!ClaudeResume.ValidJobId(row.jobId)) return "后台任务编号无效，请在 Claude Code 中查看";
-                    return attach(row) ? "" : "无法连接后台会话，请用 claude agents 查看";
+                    return attach(row) ? "已启动连接，请在终端确认后台会话" : "无法连接后台会话，请用 claude agents 查看";
                 }
                 return row.kind=="interactive" ? focus(row) : Unknown;
             }
             if (uncertain) return Unknown;
             if (!resume) return Missing;
-            return start(id,cwd) ? "" : "无法恢复，右键可复制命令到原项目终端";
+            // The HUD acknowledges only a confirmed focus. A process can start
+            // successfully and still fail to restore the requested session.
+            return start(id,cwd) ? "已启动 Claude Code，请在终端确认会话恢复" :
+                "无法恢复，右键可复制命令到原项目终端";
         }
 
         internal static async Task<string> FocusAsync(string id,string cwd,bool resume)

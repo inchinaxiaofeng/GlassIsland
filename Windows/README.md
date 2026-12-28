@@ -1,6 +1,6 @@
 # Clawd Island 1.9 for Windows
 
-在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。胶囊与展开面板均使用半透明玻璃底色、柔和反光和内沿高光，文字和按钮保持清晰。支持浅色和深色外观，系统高对比度模式使用实色底。
+在屏幕顶端查看 [Clawd Studio Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d) 的运行中会话、未读消息和未完成待办。单击展开，拖动调整位置。收起时保持置顶，不激活窗口。胶囊与展开面板均使用半透明玻璃底色、柔和反光和内沿高光，文字和按钮保持清晰。支持浅色和深色外观，系统高对比度模式使用实色底。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Previews/dark-bar.png">
@@ -12,12 +12,12 @@
   <img src="Previews/light-inbox.png" width="390" alt="浅色飞书待确认事项和今日待办" align="top">
 </p>
 
-本页界面预览均使用模拟数据。Windows 版支持 Agent Mail 的本机邮箱和团队邮箱，暂未集成 Relay。
+本页界面预览均使用模拟数据。Windows 客户端内置 Agent Mail 本机邮箱和团队邮箱的只读视图，随客户端一起更新。回复和确认由独立的邮件工作台处理。Windows 版暂未集成 Relay。
 
 ## 安装
 
-1. 使用 Windows 10 或 11，需有 .NET Framework 4.8。先按 [Kit 的 Windows 说明](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support#快速安装windows) 安装后台服务，已有服务可以跳过。确认 [本机面板](http://127.0.0.1:23338/) 能显示会话。若没有会话，检查 Codex 中的 `session-tracker.py` 用户级 Hooks 是否已审核，并启动一次新会话。
-2. 双击本地构建的 `ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包未签名，Windows 可能提示未知发布者。请核对来源，也可以按下文从源码构建。
+1. 使用 Windows 10 或 11，需有 .NET Framework 4.8。先按 [Kit 的 Windows 说明](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d#快速安装windows) 安装后台服务，已有服务可以跳过。确认 [本机面板](http://127.0.0.1:23338/) 能显示会话。若没有会话，检查 Codex 中的 `session-tracker.py` 用户级 Hooks 是否已审核，并启动一次新会话。
+2. 按[构建与测试](#构建与测试)生成 1.8 版程序并双击 `.build\ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包和便携版均未签名，Windows 可能提示未知发布者。[v2.5.0 发布页](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) 中的预编译程序为 1.1 版，下文介绍的会话标题、终端定位、飞书原文、只读邮箱和面板缩放等功能需要从源码构建。
 3. 从开始菜单搜索 **Clawd Island** 即可再次打开。重复启动会展开已有窗口。安装器不要求管理员权限，不添加开机启动项，也不更改 Kit 的 Hooks 和日报计划。
 
 程序安装到 `%LOCALAPPDATA%\ClawdStudio\Island\ClawdIsland.exe`。在 `%USERPROFILE%\.config\clawd-studio` 下，`island-position.txt` 保存位置，`island-size.txt` 保存展开尺寸，`island-theme.txt` 保存外观。
@@ -67,7 +67,7 @@
 
 每张会话卡片第一行展示工作目标和当前状态，第二行标明客户端、项目和时间。「最近要求」摘自用户的有效输入。悬停可查看完整标题和请求预览。点击卡片仍按原会话编号跳转。
 
-更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support#Windows-会话标题) 并在本机启用会话标题后，后台用当前 Codex 账号为面板里的会话生成独立的中文短标题。手动命名优先，简单确认和工具通知不会覆盖工作目标。标题只用于展示，不改写原客户端的对话名称。未启用时沿用本机标题和请求预览。
+更新 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d#Windows-会话标题) 并在本机启用会话标题后，后台用当前 Codex 账号为面板里的会话生成独立的中文短标题。自动总结默认关闭。手动命名优先，简单确认和工具通知不会覆盖工作目标。标题只用于展示，不改写原客户端的对话名称。未启用时沿用本机标题和请求预览。
 
 ## Agent Mail
 
@@ -109,13 +109,13 @@ python.exe -I -B -S -X utf8 .\TeamMail.py --client 'C:\Apps\AgentMail' --alias m
 
 ## Claude Code 和飞书
 
-需要支持 Claude Code 的 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support)。安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。
+需要支持 Claude Code 的 [Windows Kit](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d)。Kit 的安装器会为已有的 Claude Code 配置添加会话 Hook。新开或恢复 Claude Code 会话后发出任务，面板即可显示运行、等待输入、待批准、完成或错误。权限请求需在原终端处理。
 
 ### Codex 和 Antigravity
 
 - 单击命令行卡片时，灵动岛用 Windows Restart Manager 查询对应会话锁文件的占用者，核对进程、启动时间和 Windows 会话，再尝试聚焦终端。仅查询，不停止或重启进程。残留锁文件不表示客户端在运行。
 - Codex 无法定位终端时，尝试通过 `codex://threads/<会话编号>` 打开同一对话。Antigravity 桌面会话沿用 Kit 的项目窗口切换，不保证定位到具体标签页。
-- 原 CLI 已退出时，右键选择「打开终端，已退出时恢复会话」。分别使用本机商店版 Codex 的 `codex resume <会话编号>` 和 `%LOCALAPPDATA%\agy\bin\agy.exe --conversation <会话编号>`。进程归属不明确时请手动确认。右键也可复制恢复命令。
+- 确认原 CLI 已退出且锁文件无进程占用时，右键选择「打开终端，已退出时恢复会话」。分别使用本机商店版 Codex 的 `codex resume <会话编号>` 和 `%LOCALAPPDATA%\agy\bin\agy.exe --conversation <会话编号>`。缺少锁文件或进程归属不明确时，请手动确认并右键复制恢复命令。
 - Codex 和 Antigravity 的 **BG** 表示面板报告的后台等待状态。点击时仍按会话编号定位，两个客户端不使用 Claude 的 `attach` 命令。
 
 ### 切回 Claude Code 终端
@@ -123,11 +123,11 @@ python.exe -I -B -S -X utf8 .\TeamMail.py --client 'C:\Apps\AgentMail' --alias m
 - 灵动岛通过本机 `%USERPROFILE%\.claude\sessions` 中的会话编号、进程号和进程启动时间核对正在运行的原生 CLI。设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `sessions`。单击 **Claude Code · CLI** 交互会话时，原终端最小化会尝试还原。
 - **Claude Code · BG** 表示仍有后台进程的任务。「已完成」表示当前一轮已结束，仍可以单击连接。灵动岛核对本机进程记录和 `jobs/<任务编号>/state.json` 中的会话编号后，在新终端运行 `claude attach <任务编号>`。也可右键选择「复制连接命令」。如连接失败，请在终端运行 `claude agents` 查看任务状态。
 - 支持传统控制台及 Windows Terminal。对于 Windows Terminal，会在对应窗口中查找标题唯一匹配的标签页。标签重名、标题被自定义、分屏或系统限制前台切换时，可能需要手动选中。该功能不模拟键盘输入，也不代为批准权限请求。WSL 和编辑器内置终端没有独立的 Windows 控制台时，请手动切换。
-- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。
+- 原会话已退出时，可右键选择「打开终端，已退出时恢复会话」。仅在核对不到运行实例且进程状态明确时，才从原项目目录启动本机用户目录或 WinGet 安装的 `claude.exe --resume <会话编号>`。保留「复制恢复命令」供其他安装方式使用。普通单击不会新建会话。启动恢复进程或连接后台任务时保留未读标记。确认已切回原终端后才自动标为已读。
 
 <img src="Previews/dark-inbox-bar.png" width="251" alt="橙色待处理会话和蓝色飞书待确认数">
 
-开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/feat/windows-support/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
+开启 [Kit 的飞书收件箱](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d/inbox#Windows-飞书待确认收件箱) 后，蓝色纸飞机显示待确认数。点击打开「待办」，可逐项检查标题、优先级和期限。点击「加入待办」后才计入正式待办和日报，忽略不会向飞书发消息。若来源已编辑，会先显示旧标题，确认后再更新。使用旧版 Kit 或未启用收件箱时不展示候选。
 
 ### 查看飞书原文
 
@@ -150,7 +150,7 @@ python.exe -I -B -S -X utf8 .\TeamMail.py --client 'C:\Apps\AgentMail' --alias m
 
 ## 更新与卸载
 
-再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。如需停止飞书整理，单独运行 `clawd-inbox disable`。便携运行可直接使用构建产物 `ClawdIsland.exe`。
+再次运行安装包，选择更新或进入卸载确认。升级时会先请求安装目录内的旧版本退出。卸载只移除本程序及指向它的快捷方式，保留其他文件、偏好设置及 Kit 数据。如需停止飞书整理，单独运行 `clawd-inbox disable`。便携运行可直接使用 `.build\ClawdIsland.exe`。
 
 安装程序支持 `--quiet` 静默运行、`--no-start` 安装后暂不启动和 `--uninstall` 卸载。静默运行成功返回 0，失败返回 1。主程序支持 `--quit` 关闭当前会话中的灵动岛。
 

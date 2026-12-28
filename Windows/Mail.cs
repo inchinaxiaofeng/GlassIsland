@@ -17,7 +17,6 @@ namespace ClawdIsland
         const string MailWeb="http://127.0.0.1:8765/";
         readonly object mailGate=new object();
         AgentMailStore mailStore;
-        string mailHome;
         MailSnapshot mail;
         bool mailEnabled, showMail, mailBusy, mailChecked;
         TeamMailStore teamStore;
@@ -58,8 +57,7 @@ namespace ClawdIsland
                 var info=new FileInfo(path);
                 if ((info.Attributes&FileAttributes.ReparsePoint)!=0 || info.Length>8192)
                     throw new InvalidDataException();
-                mailHome=File.ReadAllText(path).Trim();
-                mailStore=new AgentMailStore(mailHome);
+                mailStore=new AgentMailStore(File.ReadAllText(path).Trim());
             }
             catch (Exception) { mailChecked=true; }
         }
@@ -276,8 +274,7 @@ namespace ClawdIsland
                 {
                     var json=await http.GetStringAsync(MailWeb+"api/overview?agent=human");
                     var data=new JavaScriptSerializer().Deserialize<MailOverview>(json);
-                    if (data==null || data.agent!="human" ||
-                        !String.Equals(data.home,mailHome,StringComparison.OrdinalIgnoreCase))
+                    if (data==null || data.agent!="human" || mailStore==null || !mailStore.MatchesHome(data.home))
                         throw new InvalidDataException();
                 }
                 if (closed || !showMail || teamSelected) return;

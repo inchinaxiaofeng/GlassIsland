@@ -31,7 +31,7 @@ static class ClaudeTerminalTests
             m=>{ focuses++; return "focus"; },(id,path)=>{ starts++; return id==Key && path==@"C:\Test"; },
             m=>{ attaches++; return allowed && m.jobId=="0123abcd"; });
         Check(open(false,false)!="" && open(true,true)!="" && starts==0,"missing or indeterminate won't auto launch");
-        Check(open(true,false)=="" && starts==1,"explicit resume");
+        Check(!String.IsNullOrEmpty(open(true,false)) && starts==1,"starting a resume is not confirmed focus");
         found.Add(row);
         Check(open(true,false)=="focus" && open(false,true)=="focus" && focuses==2 && starts==1,"live session wins");
         found.Add(row);
@@ -42,7 +42,8 @@ static class ClaudeTerminalTests
         row.kind="bg";
         Check(open(false,false)!="" && attaches==0,"missing job id");
         row.jobId="0123abcd";
-        Check(open(false,true)=="" && open(true,false)=="" && attaches==2 && starts==1 && focuses==2,
+        Check(open(false,true).StartsWith("已启动") && open(true,false).StartsWith("已启动") &&
+            attaches==2 && starts==1 && focuses==2,
             "a live worker always attaches instead of resuming");
         allowed=false;
         Check(open(true,false)!="" && starts==1 && attaches==3,"attach failure never starts a duplicate");
@@ -71,7 +72,8 @@ static class ClaudeTerminalTests
             Check(AgentTerminal.Route(agent,true,2,null,launch)!="" &&
                 AgentTerminal.Route(agent,true,-1,null,launch)!="" && resumed==0,"unknown owner is not gone");
             Check(AgentTerminal.Route(agent,false,0,null,launch)!="" && resumed==0,"no implicit resume");
-            Check(AgentTerminal.Route(agent,true,0,null,launch)=="" && resumed==1,"explicit client resume");
+            Check(AgentTerminal.Route(agent,true,0,null,launch).StartsWith("已启动") && resumed==1,
+                "explicit client resume is not confirmed focus");
             Check(AgentTerminal.LockPath(agent,Key+" /?",root,null)==null,"reject invalid lock ID");
         }
         Check(AgentTerminal.Route("codex",false,0,null,null)==null,"keep Codex thread link fallback");

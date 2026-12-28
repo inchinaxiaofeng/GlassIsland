@@ -116,7 +116,8 @@ namespace ClawdIsland
                 if (result!=null) return result;
                 return source=="codex" ? null : Busy;
             }
-            if (owners==0 && resume) return start() ? "" : "无法启动客户端，请右键复制恢复命令";
+            if (owners==0 && resume)
+                return start() ? "已启动客户端，请在终端确认会话恢复" : "无法启动客户端，请右键复制恢复命令";
             if (source=="codex" && !resume) return null;
             return owners==0 ? Missing : Unknown;
         }

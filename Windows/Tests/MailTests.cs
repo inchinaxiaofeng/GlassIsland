@@ -42,6 +42,10 @@ internal static class MailTests
         foreach (var bad in new[]{@"\\machine\share",@"\\?\C:\fake",@"C:\mail\..\other","mail",@"C:file",@"D:\mail:stream"})
             Rejected(()=>new AgentMailStore(bad),"Unsafe home");
         var store=new AgentMailStore(Root);
+        Check(store.MatchesHome(Root.Replace('\\','/')+"/") &&
+              new AgentMailStore(Root+"\\").MatchesHome(Root),"Same mailbox with alternate separators");
+        Check(!store.MatchesHome(Root+"-other"),"Do not open a different mailbox");
+        Rejected(()=>store.MatchesHome(Root+@"\..\other"),"Unsafe workbench home");
         Rejected(()=>store.Read(),"Missing mailbox");
         Directory.CreateDirectory(Path.Combine(Root,"messages"));
         Write(".agent_mail.json",Meta);

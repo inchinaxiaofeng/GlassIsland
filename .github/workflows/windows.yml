@@ -1,0 +1,80 @@
+name: Windows build and release
+
+on:
+  pull_request:
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  push:
+    branches: [main, 'release/**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build with the inbox C# compiler
+        shell: cmd
+        run: call Windows\build.cmd
+      - name: Build and test the WPF client and isolated installer
+        shell: powershell
+        run: .\Windows\build.ps1 -Test -OutputDirectory dist
+      - name: Verify the shipping installer on a fresh runner
+        shell: powershell
+        run: |
+          $setup = (Resolve-Path dist\ClawdIsland-Setup.exe).Path
+          $app = (Resolve-Path dist\ClawdIsland.exe).Path
+          $target = Join-Path $env:LOCALAPPDATA 'ClawdStudio\Island\ClawdIsland.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Clawd Island.lnk'
+          if ((Test-Path $target) -or (Test-Path $shortcut)) { throw 'Expected a clean runner' }
+          foreach ($phase in 'install','update','uninstall') {
+            $options = if ($phase -eq 'uninstall') { '--quiet --uninstall' } else { '--quiet --no-start' }
+            $result = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru
+            if ($result.ExitCode -ne 0) { throw "Setup failed during $phase" }
+            if ($phase -eq 'uninstall') {
+              if ((Test-Path $target) -or (Test-Path $shortcut)) { throw 'Uninstall left files behind' }
+            } elseif (!(Test-Path $shortcut) -or (Get-FileHash $target).Hash -ne (Get-FileHash $app).Hash) {
+              throw "Installed files differ after $phase"
+            }
+          }
+          Get-FileHash $setup,$app -Algorithm SHA256 | ForEach-Object {
+            '{0}  {1}' -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf)
+          } | Set-Content -Encoding Ascii dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            dist/ClawdIsland.exe
+            dist/ClawdIsland-Setup.exe
+            dist/SHA256SUMS.txt
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: dist
+      - name: Verify checksums and publish the tested binaries
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Glass Island $GITHUB_REF_NAME" --notes-file "../Releases/$GITHUB_REF_NAME.md" \
+            ClawdIsland-Setup.exe ClawdIsland.exe SHA256SUMS.txt
