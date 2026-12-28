@@ -105,6 +105,8 @@ final class HUD: NSPanel {
         case "2": board.select(.todos)
         case "k": board.dismiss()
         case "3": board.toggleMail()
+        case "4" where board.mail?.hasReviews == true && board.draft == nil:
+            if !event.isARepeat { board.showReviews() }
         default:
             if let editor = firstResponder as? NSTextView {
                 switch event.charactersIgnoringModifiers {
@@ -247,6 +249,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.contentView = glass
         board.showRelay = { [weak self] in self?.bridge.showRelay() }
         board.toggleMail = { [weak self] in self?.bridge.toggleMail() }
+        board.showReviews = { [weak self] in self?.bridge.toggleMail(review:true) }
         board.openingClawd = { [weak self] in
             self?.bridge.yieldMailIfNeeded()
             self?.bridge.closeRelay()

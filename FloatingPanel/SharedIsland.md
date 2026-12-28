@@ -5,8 +5,15 @@ Glass Island 管理位置、吸附和收起态。Clawd Studio Kit 提供会话�
 | 通知名 | 发送者 | 字段 |
 |---|---|---|
 | `local.clawdstudio.island.host.v1` | Glass Island | `frame` 为 AppKit 全局坐标的 `NSStringFromRect`，`visible`、`expanded` 为布尔值，`mailReplacesIsland` 为可选布尔值 |
-| `local.clawdstudio.island.mail.v1` | Agent Mail | `unread` 为非负整数，`expanded`、`online` 为布尔值 |
-| `local.clawdstudio.island.command.v1` | Glass Island | `target` 为 `mail` 或 `relay`，`action` 只允许 `show`、`hide`，`frame` 为收起后的岛坐标，`mailReplacesIsland` 为可选布尔值 |
+| `local.clawdstudio.island.mail.v1` | Agent Mail | 未读数 `unread`、可选的待审总数 `reviews` 和待确认数 `confirmations` 为非负整数，`expanded`、`online` 为布尔值 |
+| `local.clawdstudio.island.command.v1` | Glass Island | `target` 为 `mail` 或 `relay`，`action` 只允许 `show`、`hide`，`frame` 为收起后的岛坐标，`mailReplacesIsland` 为可选布尔值，邮箱 `show` 可带 `review: true` |
+
+## 邮箱待审 · 宿主 2.4.24
+
+- `reviews` 是所有待审邮件的总数，其中已收到结果、尚待确认的数量为 `confirmations`。两者分别缺省为 0。计数上限为 2147483647，拒绝布尔值、小数、负数及待确认数超过总数的状态包。待审与未读分开计数。
+- 邮箱在线且待审总数大于 0 时，在蓝色信封右侧显示橙色待审入口。显示总数，超过 99 显示 99+。悬停或通过辅助功能可读出准确的待审、待确认数。收到新反馈时只提示，不自动展开或抢焦点。待审归零、断联或收到旧版状态包时撤下橙色入口。
+- 点击待审入口或在聚焦的 Clawd Studio Kit 面板按 ⌘4 时，宿主在邮箱展开请求中附加布尔值 `review: true`。普通邮箱入口、⌘3、Tab 切换和收起命令不传此字段。待审沿用邮箱窗口和原有锚点。邮箱已展开时，计数变化不会移动面板。该命令只请求显示列表，不代表任何审批决定。
+- 只有 Agent Mail 显示邮件内容、会话和结果。宿主不接收这些内容，不代替用户处理邮件。
 
 ## 展开面板拖动
 

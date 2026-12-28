@@ -236,6 +236,8 @@ enum Mode { case compact, expanded }
 enum IslandMetrics {
     static let status: CGFloat = 176
     static let mail: CGFloat = 62
+    static let review: CGFloat = 68
+    static let compactReview: CGFloat = 52
     static let timer: CGFloat = 54
     static let relay: CGFloat = 42
     static let height: CGFloat = 38
@@ -342,7 +344,7 @@ final class Board: ObservableObject {
     @Published var message: String?
     @Published var notice: String?
     struct Highlight: Equatable {
-        enum Source { case session, waiting, mail }
+        enum Source { case session, waiting, mail, review }
         let source: Source
         let id = UUID()
     }
@@ -388,6 +390,7 @@ final class Board: ObservableObject {
     var showRelay: () -> Void = {}
     @Published var mail: MailPresence?
     var toggleMail: () -> Void = {}
+    var showReviews: () -> Void = {}
     var openingClawd: () -> Void = {}
     private var notices: [String] = []
     var reposition: () -> Void = {}
@@ -431,9 +434,13 @@ final class Board: ObservableObject {
         if mode == .compact {
             // Reserve one fixed slot for each participant, keeping the
             // envelope stationary even during a completion announcement.
-            let width = IslandMetrics.status + (mail == nil ? 0 : IslandMetrics.mail)
+            var width = IslandMetrics.status + (mail == nil ? 0 : IslandMetrics.mail)
                 + (focus == nil ? 0 : IslandMetrics.timer)
                 + (relay == nil ? 0 : IslandMetrics.relay)
+            if mail?.hasReviews == true {
+                width += availableSize.width - width >= IslandMetrics.review
+                    ? IslandMetrics.review : IslandMetrics.compactReview
+            }
             return NSSize(width:width, height:notice == nil || mail?.expanded == true || relay?.expanded == true ? IslandMetrics.height : 60)
         }
         if let manualSize {

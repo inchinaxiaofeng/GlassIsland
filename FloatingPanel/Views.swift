@@ -109,6 +109,8 @@ enum SignalColor {
     }
     static let unread = adaptive(NSColor(srgbRed:1,green:0.50,blue:0.02,alpha:1),
                                NSColor(srgbRed:1,green:0.64,blue:0.16,alpha:1))
+    static let review = adaptive(NSColor(srgbRed:0.70,green:0.28,blue:0,alpha:1),
+                                 NSColor(srgbRed:1,green:0.74,blue:0.32,alpha:1))
     static let mail = adaptive(NSColor(srgbRed:0,green:0.44,blue:0.95,alpha:1),
                                NSColor(srgbRed:0.36,green:0.76,blue:1,alpha:1))
 }
@@ -173,6 +175,42 @@ private struct MailSlot: View {
             .help(mail.expanded ? "收起 Agent Mail" : "打开 Agent Mail · ⌘3")
             .accessibilityLabel("Agent Mail，未读 \(mail.unread)")
         }
+    }
+}
+
+private struct MailReviewSlot: View {
+    @ObservedObject var board: Board
+    let mail: MailPresence
+    @LocalState private var over = false
+
+    var body: some View {
+        Button { board.showReviews() } label: {
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:4) {
+                    Text("待审")
+                    Text(countText(mail.reviews))
+                }
+                HStack(spacing:2) {
+                    Image(systemName:"doc.text.magnifyingglass")
+                    Text(countText(mail.reviews))
+                }.font(.system(size:10,weight:.bold,design:.rounded))
+                    .fixedSize(horizontal:true,vertical:false)
+            }
+            .foregroundStyle(SignalColor.review)
+            .lineLimit(1)
+            .background {
+                SignalCapsule(color:SignalColor.unread,lit:true,pulse:board.pulse(for:.review))
+            }
+            .padding(.horizontal,6)
+            .frame(maxWidth:.infinity,minHeight:28)
+            .background(Color.orange.opacity(over ? 0.14 : 0),in:Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over = $0 }
+        .help("\(mail.reviewLabel) · 查看待审 · ⌘4")
+        .accessibilityLabel(mail.reviewLabel)
+        .accessibilityHint("打开 Agent Mail 待审列表")
     }
 }
 
@@ -264,6 +302,9 @@ private struct Island: View {
                         .overlay(alignment:.leading) {
                             Divider().frame(height:16).allowsHitTesting(false)
                         }
+                }
+                if let mail = board.mail, mail.hasReviews {
+                    MailReviewSlot(board:board,mail:mail)
                 }
                 if let relay = board.relay {
                     Button { board.showRelay() } label: {

@@ -4,16 +4,30 @@ import AppKit
 /// credential, mail content, action URL or arbitrary command channel.
 struct MailPresence: Equatable {
     let unread: Int
+    let reviews: Int
+    let confirmations: Int
+    var hasReviews: Bool { online && reviews > 0 }
+    var reviewLabel: String { "Agent Mail 待审 \(reviews) 封，其中 \(confirmations) 封待确认" }
     let expanded: Bool
     let online: Bool
 
     init?(_ info: [AnyHashable:Any]) {
-        guard let raw = info["unread"] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
-              let count = raw as? Int, (0...Int(Int32.max)).contains(count),
+        func count(_ key: String) -> Int? {
+            guard let raw = info[key] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(raw), let n = raw as? Int,
+                  (0...Int(Int32.max)).contains(n) else { return nil }
+            return n
+        }
+        guard let unread = count("unread"),
+              let reviews = info["reviews"] == nil ? 0 : count("reviews"),
+              let confirmations = info["confirmations"] == nil ? 0 : count("confirmations"),
+              confirmations <= reviews,
               let expansion = info["expanded"] as? NSNumber, CFGetTypeID(expansion) == CFBooleanGetTypeID(),
               let connection = info["online"] as? NSNumber, CFGetTypeID(connection) == CFBooleanGetTypeID()
         else { return nil }
-        self.unread = count
+        self.unread = unread
+        self.reviews = reviews
+        self.confirmations = confirmations
         self.expanded = expansion.boolValue
         self.online = connection.boolValue
     }
@@ -239,14 +253,19 @@ final class SharedIsland: NSObject {
             app.board.signal(.mail)
             app.board.announce("Agent Mail · 新增 \(next.unread - prior.unread) 封未读")
         }
+        if let prior, prior.online && next.online &&
+           (next.reviews > prior.reviews || next.confirmations > prior.confirmations) {
+            app.board.signal(.review)
+        }
     }
-    func toggleMail(forceShow: Bool = false) {
-        guard let app, !app.manuallyHidden, let mail = app.board.mail else { return }
+    func toggleMail(forceShow: Bool = false, review: Bool = false) {
+        guard let app, !app.manuallyHidden, let mail = app.board.mail,
+              !review || mail.hasReviews else { return }
         closeRelay()
         let fromPanel = app.board.mode != .compact
         if fromPanel { app.fold() }
-        let show = forceShow || fromPanel || !mail.expanded
-        command(show:show)
+        let show = review || forceShow || fromPanel || !mail.expanded
+        command(show:show, review:review)
         if show {
             pendingShow = Task { [weak self] in
                 try? await Task.sleep(for:.seconds(2.5))
@@ -261,13 +280,15 @@ final class SharedIsland: NSObject {
         guard app?.board.mail?.expanded == true || pendingShow != nil else { return }
         command(show:false)
     }
-    private func command(show:Bool) {
+    private func command(show:Bool, review:Bool = false) {
         guard let app else { return }
         pendingShow?.cancel()
         pendingShow = nil
         suppressUntil = show ? 0 : now + 1.5
         publish(force:true)
-        send(Self.commandName,["target":"mail","action":show ? "show":"hide","focus":show,"mailReplacesIsland":true,
-                              "frame":NSStringFromRect(app.panel.frame)])
+        var info: [String:Any] = ["target":"mail","action":show ? "show":"hide","focus":show,
+                                  "mailReplacesIsland":true,"frame":NSStringFromRect(app.panel.frame)]
+        if show && review { info["review"] = true }
+        send(Self.commandName,info)
     }
 }

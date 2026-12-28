@@ -201,6 +201,10 @@ extension PanelApp {
             bridge.receiveRelay(idleRelay,at:1)
             verify(panel.frame.width == 280 && board.relay?.label == "Relay","separate Relay slot on shared bar")
             await capture("relay-idle")
+            await checkMailReviews(verify:verify,capture:capture) { p in
+                mouse(.leftMouseDown,at:p)
+                mouse(.leftMouseUp,at:p)
+            }
             bridge.receiveRelay(idleRelay,at:8)
             bridge.expire(at:8)
             verify(board.mail == nil && panel.frame.width == 218,"icon-only Relay also fits without mail")
@@ -940,6 +944,101 @@ extension PanelApp {
             verify(bridge.events.last?.1["visible"] as? Bool == false,"release on quit")
             exit(0)
         }
+    }
+
+    private func checkMailReviews(verify:(Bool,String)->Void,
+                                  capture:(String) async -> Void, click:(NSPoint)->Void) async {
+        let initial = panel.frame
+        let legacy:[String:Any] = ["expanded":false,"unread":3,"online":true]
+        func presence(_ reviews:Any, _ confirmations:Any, online:Bool = true, expanded:Bool = false) -> [String:Any] {
+            ["expanded":expanded,"unread":21,"online":online,"reviews":reviews,"confirmations":confirmations]
+        }
+        func lastCommand() -> [String:Any] {
+            bridge.events.last { $0.0 == SharedIsland.commandName }?.1 ?? [:]
+        }
+        verify(board.mail?.reviews == 0 && board.mail?.confirmations == 0,"legacy mail leaves review slot hidden")
+        for invalid:Any in [true,-1,1.5,"3",Int(Int32.max) + 1] {
+            verify(MailPresence(presence(invalid,0)) == nil &&
+                   MailPresence(presence(5,invalid)) == nil,"reject malformed review counts")
+        }
+        verify(MailPresence(presence(1,2)) == nil,"confirmations must be a subset of reviews")
+        var partial = legacy
+        partial["reviews"] = 1
+        verify(MailPresence(partial)?.confirmations == 0,"review-only clients may omit confirmations")
+        bridge.receive(presence(3,1,online:false),at:1)
+        verify(panel.frame == initial && board.mail?.hasReviews == false,"offline counts stay hidden")
+        bridge.receive(presence(3,1),at:1)
+        verify(board.highlight == nil && board.mail?.unread == 21 && board.mail?.reviews == 3 &&
+               board.mail?.reviewLabel.contains("1 封待确认") == true,"reconnecting preserves separate counts without a pulse")
+        let full = panel.frame
+        verify(full.width == initial.width + IslandMetrics.review && full.height == initial.height &&
+               full.midX == initial.midX && full.maxY == initial.maxY,"review slot grows around same anchor")
+        panel.appearance = NSAppearance(named:.aqua)
+        await capture("review-light")
+        panel.appearance = NSAppearance(named:.darkAqua)
+        await capture("review-dark")
+        panel.appearance = nil
+        bridge.receive(presence(3,2),at:1)
+        let pulse = board.highlight
+        verify(pulse?.source == .review && board.pulse(for:.mail) == nil && panel.frame == full,
+               "new confirmation lights only the review slot without moving the envelope")
+        bridge.receive(presence(3,2),at:1)
+        verify(board.highlight == pulse,"duplicate review heartbeat is quiet")
+        bridge.receive(presence(105,100),at:1)
+        let narrow = IslandPlacement.Display(id:"narrow",visible:NSRect(x:initial.midX-172,y:0,width:344,height:800))
+        layout(on:[narrow])
+        verify(panel.frame.width == 332 && panel.frame.midX == initial.midX,"narrow display keeps the other slots intact")
+        await capture("review-narrow")
+        layout()
+        await capture("review-large")
+        board.focus = Focus(id:1,end:Date().addingTimeInterval(1200))
+        layout()
+        verify(panel.frame.width == full.width + IslandMetrics.timer &&
+               panel.frame.midX == full.midX,"timer and review reserve separate slots")
+        await capture("review-timer")
+        board.focus = nil
+        layout()
+        bridge.receive(presence(3,1),at:1)
+        let envelope = IslandMetrics.status + IslandMetrics.mail/2
+        func open(at x:CGFloat) async {
+            click(NSPoint(x:x,y:19))
+            try? await Task.sleep(for:.milliseconds(180))
+        }
+        await open(at:envelope)
+        verify(lastCommand()["target"] as? String == "mail" && lastCommand()["review"] == nil,
+               "blue envelope still opens ordinary mail")
+        bridge.receive(presence(3,1,expanded:true),at:1)
+        bridge.receive(presence(3,1),at:1)
+        await open(at:IslandMetrics.status + IslandMetrics.mail + IslandMetrics.review/2)
+        let command = lastCommand()
+        verify(command["target"] as? String == "mail" && command["action"] as? String == "show" &&
+               command["review"] as? Bool == true && command["focus"] as? Bool == true &&
+               command["frame"] as? String == NSStringFromRect(full),
+               "orange button requests the review screen at the current anchor")
+        bridge.receive(presence(3,1,expanded:true),at:1)
+        bridge.receive(presence(0,0,expanded:true),at:1)
+        verify(!panel.isVisible && panel.frame == full,"review completion cannot move an open mail panel")
+        bridge.receive(presence(0,0),at:1)
+        verify(panel.isVisible && panel.frame == initial && board.mail?.unread == 21,
+               "last review restores original width and leaves unread alone")
+        let count = bridge.events.count
+        board.showReviews()
+        verify(bridge.events.count == count,"stale review action is ignored")
+        bridge.receive(presence(1,0),at:1)
+        await capture("review-single")
+        expand()
+        panel.focusIsland()
+        let shortcut = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,
+            timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:panel.windowNumber,
+            context:nil,characters:"4",charactersIgnoringModifiers:"4",isARepeat:false,keyCode:UInt16(kVK_ANSI_4))!
+        verify(panel.performKeyEquivalent(with:shortcut) && board.mode == .compact &&
+               lastCommand()["review"] as? Bool == true,"Command-4 on focused Clawd switches directly to review")
+        bridge.receive(presence(1,0,expanded:true),at:1)
+        bridge.yieldMailIfNeeded()
+        verify(lastCommand()["action"] as? String == "hide" && lastCommand()["review"] == nil,
+               "hide never carries review navigation")
+        bridge.receive(legacy,at:1)
+        verify(panel.isVisible && panel.frame == initial,"legacy packet drops review state")
     }
 
     private func checkShortcuts(mailOpen:[String:Any], mailClosed:[String:Any],
