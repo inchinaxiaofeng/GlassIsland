@@ -1,6 +1,6 @@
 # Glass Island
 
-[v2.5.0 下载与发布说明](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) · [Windows 安装指南](Windows/README.md) · [macOS 构建说明](#构建与运行)
+[v2.5.0 下载与发布说明](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) · [Windows 安装指南](Windows/README.md) · [Ubuntu / Linux 安装指南](Linux/README.md) · [macOS 构建说明](#构建与运行)
 
 ## Windows 10 / 11
 
