@@ -1,8 +1,10 @@
 """Read a pinned Agent Mail team mailbox. Embedded in Clawd Island for Windows."""
 import base64
 import contextlib
+import inspect
 import json
 from pathlib import Path
+import re
 import sys
 
 
@@ -11,15 +13,29 @@ def require(ok):
         raise ValueError("Invalid team mailbox")
 
 
+def client_version(version, protocol):
+    # Only stable 1.x clients with the known message protocol. Runtime
+    # capabilities, including pull-only support, are checked independently.
+    require(protocol == "0.1" and isinstance(version, str)
+            and re.fullmatch(r"1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version))
+    value = tuple(map(int, version.split(".")))
+    require(value >= (1, 1, 1))
+    return value
+
+
 def binding(client, alias):
     # No PATH discovery, ambient site-packages, automatic mounting or enrollment.
     root = Path(client)
     require(root.is_absolute() and root.drive.endswith(":") and root.resolve() == root
             and (root / "agent_mail" / "__init__.py").is_file())
     sys.path.insert(0, str(root))
-    from agent_mail import __version__, mailboxes as mb, team
+    from agent_mail import __version__, PROTOCOL_VERSION, mailboxes as mb, team
     from agent_mail.exchange import Exchange
-    require(__version__ == "1.1.1")
+    from agent_mail.team_delivery import VerifiedInbox
+    client_version(__version__, PROTOCOL_VERSION)
+    require(team.DIRECTORY == "amail:directory:v1"
+            and callable(getattr(team, "verify_messages", None))
+            and callable(getattr(VerifiedInbox, "_verified_blob", None)))
     box = mb.get(alias)
     require(team.address(box["me"]) and box["alias"] == alias
             and not any(box.get(k) for k in ("observe", "joining", "mounting", "session")))
@@ -29,6 +45,8 @@ def binding(client, alias):
     store = mb.open_box(box)
     meta = store._read_json(store.meta_path)
     require(meta.get("external") is True and meta.get("addressing") in team.MODES
+            and meta["addressing"] in ("github-agent-v1", "github-agent-v2")
+            and meta.get("store_id") == box["store_id"]
             and meta.get("repository_id") == box["repository_id"])
     config = {key: box[key] for key in ("alias", "repository", "repository_id", "store_id", "me")}
     config.update(client=str(root), python=sys.executable, identities=identities)
@@ -105,12 +123,42 @@ def rows(inbox, identities, team, selected=""):
     return result
 
 
-def pull(ex, verified, shared):
-    if shared:
-        return "shared"
+def supports_keyword(fn, name):
+    # A catch-all **kwargs is not evidence that a safety flag is honored.
+    try:
+        param = inspect.signature(fn).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (param.KEYWORD_ONLY, param.POSITIONAL_OR_KEYWORD)
+
+
+def receiver_state(box):
+    from agent_mail import __version__, PROTOCOL_VERSION
+    try:
+        from agent_mail.team_runtime import owner, describe
+    except ModuleNotFoundError as exc:
+        # Legacy Windows receivers only have a per-store lock. Never assume
+        # a broken or unrecognised modern runtime is idle.
+        if (exc.name == "agent_mail.team_runtime" and not box.get("autosync")
+                and client_version(__version__, PROTOCOL_VERSION)[:2] == (1, 1)):
+            return None
+        return "cache"
+    state = owner()
+    require(isinstance(state, dict))
+    watching = describe(box, state)["watching"]
+    require(isinstance(watching, bool))
+    return "shared" if watching else None
+
+
+def pull(ex, verified):
     require(not ex.queue.is_symlink() and not ex.cache.is_symlink())
-    if ex.store._read_json(ex.queue):
+    intent = ex.store.tmp_dir / "send-intent.json"
+    if intent.is_symlink() or intent.exists() or ex.store._read_json(ex.queue):
         return "pending"
+    if (not supports_keyword(getattr(ex, "run", None), "pull_only")
+            or not all(callable(getattr(ex, method, None))
+                       for method in ("_check_backoff", "_check_private", "git"))):
+        return "cache"
     ex._check_backoff()
     ref = "refs/heads/main"
     remote = ex.git("ls-remote", ex.url, ref).split()
@@ -123,20 +171,23 @@ def pull(ex, verified, shared):
 
 
 def refresh(ex):
-    from agent_mail.sync import _exclusive_lock
     folder = ex.store.tmp_dir
     # The active team receiver owns sync scheduling. Probe only, never hold
     # its lifecycle lock across network I/O. Serialize with manual syncs too.
     try:
+        from agent_mail.sync import _exclusive_lock
+        if not supports_keyword(_exclusive_lock, "timeout"):
+            return "cache"
         with _exclusive_lock(folder / "sync.lock", timeout=0):
             verified = anchor(ex)
-            shared = ex.box.get("autosync")
             try:
                 with _exclusive_lock(folder / "team-cc-watch.lock", timeout=0):
                     pass
             except TimeoutError:
-                shared = True
-            return pull(ex, verified, shared)
+                return "shared"
+            return receiver_state(ex.box) or pull(ex, verified)
+    except (ImportError, AttributeError, TypeError, KeyError):
+        return "cache"
     except TimeoutError:
         return "busy"
     except Exception:
@@ -193,4 +244,4 @@ if __name__ == "__main__" and sys.argv[0] != "-":
     except FileExistsError:
         sys.exit("Team mailbox already configured. Remove island-team.json before rebinding.")
     except Exception:
-        sys.exit("Check the trusted Agent Mail 1.1.1 client and the verified team mailbox.")
+        sys.exit("Check the trusted Agent Mail 1.x client (>=1.1.1), protocol and verified team mailbox.")
