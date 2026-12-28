@@ -98,6 +98,7 @@ namespace ClawdIsland
                 details+=s.Source=="codex" ? "\n单击切回原终端或打开对应的 Codex 对话，右键可恢复" :
                     "\n单击切回原终端，已退出时可右键恢复会话";
             else if (s.Source=="codex" && s.CanRestoreInTerminal) details+="\n单击打开 Codex 对话，右键可在终端恢复";
+            else if (s.Source=="antigravity" && s.ConversationId.Length>0) details+="\n单击切到 Antigravity 对应会话";
             else if (s.IsCli && s.ResumeCommand.Length>0) details+="\n右键复制恢复命令";
             var button=ButtonFor(border,details,()=>OpenSession(s),p.Card,14);
             AutomationProperties.SetName(button,Status(s)+(s.Unread?" · 未读":"")+" · "+details);

@@ -123,7 +123,12 @@ namespace ClawdIsland
             var menu = new Forms.ContextMenuStrip { ShowImageMargin=false };
             menu.Items.Add("展开会话",null,delegate { Expand(false); });
             menu.Items.Add("查看待办",null,delegate { Expand(true); });
-            if (mailEnabled) menu.Items.Add("查看 Agent Mail",null,delegate { ExpandMail(); });
+            if (mailEnabled)
+            {
+                menu.Items.Add("查看 Agent Mail",null,delegate { ExpandMail(); });
+                menu.Items.Add("打开邮件工作台",null,delegate { OpenMailWeb(true); });
+                menu.Items.Add("启动本机邮箱服务",null,delegate { StartMailWeb(); });
+            }
             menu.Items.Add("回到屏幕顶部",null,delegate { desktop.Reset(); Collapse(); });
             var style = new Forms.ToolStripMenuItem("外观");
             foreach (string item in new [] {"system","light","dark"})

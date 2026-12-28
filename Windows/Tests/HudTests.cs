@@ -193,12 +193,18 @@ static class HudTests
                 Check(id==Id && cwd==@"C:\Test","use exact original session and working directory");
                 requested=agent+(resume?" restore":" focus");
                 return Task.FromResult(agent=="codex" && !resume ? null : "");
+            },
+            id=>{
+                Check(id==Id,"Antigravity desktop receives exact conversation id");
+                requested="antigravity desktop";
+                return Task.FromResult("");
             }))
         {
             fake.Reply=@"{""sessions"":[
                 {""id"":""claude:00000000-0000-0000-0000-00000000000a"",""status"":""DONE""},
                 {""id"":""codex:00000000-0000-0000-0000-00000000000a"",""status"":""BG_WAIT"",""isCLI"":true,""workspacePath"":""C:\\Test""},
-                {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""isCLI"":true,""workspacePath"":""C:\\Test""}
+                {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""isCLI"":true,""workspacePath"":""C:\\Test""},
+                {""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""unread"":true,""workspace"":""项目""}
             ],""todos"":[]}";
             var items=(await hud.ReadAsync()).Sessions;
             Check(items[0].HasClaudeJob && items[0].ResumeCommand=="claude attach beef0001","local worker metadata");
@@ -216,6 +222,20 @@ static class HudTests
             Check(!items[2].IsBackground && items[2].ResumeCommand=="agy --conversation "+Id &&
                 await hud.FocusAsync(items[2])=="" && requested=="antigravity focus","Antigravity CLI");
             Check(await hud.FocusAsync(items[2],true)=="" && requested=="antigravity restore","Antigravity restore");
+            fake.Reply=@"{""ok"":true}";
+            requested=null;
+            Check(await hud.FocusAsync(items[3])=="" && requested=="antigravity desktop" &&
+                fake.Last=="POST /api/session/focus" && (string)fake.Body["id"]==Id &&
+                (string)fake.Body["workspace"]=="","Antigravity desktop marks read only after confirmation");
+        }
+        using (var hud=new Hud(fake,_=>{ throw new Exception("unexpected link"); },null,null,null,null,
+            id=>Task.FromResult("已切到 Antigravity，侧栏未找到该会话")))
+        {
+            fake.Reply=@"{""sessions"":[{""id"":""00000000-0000-0000-0000-00000000000a"",""status"":""DONE"",""unread"":true,""workspace"":""项目""}],""todos"":[]}";
+            var agy=(await hud.ReadAsync()).Sessions[0];
+            int before=fake.Calls;
+            Check(await hud.FocusAsync(agy)=="已切到 Antigravity，侧栏未找到该会话" && fake.Calls==before,
+                "unconfirmed Antigravity switch preserves unread");
         }
     }
 

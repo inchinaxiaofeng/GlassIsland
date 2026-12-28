@@ -14,7 +14,8 @@ namespace ClawdIsland
     {
         const int MailPage=16;
         const int ThreadPage=10;
-        const string MailWeb="http://127.0.0.1:8765/";
+        const int MailPort=8766;
+        static readonly string MailWeb="http://127.0.0.1:"+MailPort+"/";
         readonly object mailGate=new object();
         AgentMailStore mailStore;
         string mailHome;
@@ -264,7 +265,25 @@ namespace ClawdIsland
             public string home { get; set; }
         }
 
-        async void OpenMailWeb()
+        void OpenMailWeb() { OpenMailWeb(false); }
+
+        void StartMailWeb()
+        {
+            string exe=Path.Combine(Profile,".local","bin","amail-web.exe");
+            if (!File.Exists(exe)) { Notice("找不到 amail-web.exe"); return; }
+            if (mailStore==null) { Notice("请检查本机邮箱路径"); return; }
+            try
+            {
+                var start=new ProcessStartInfo(exe,"--host 127.0.0.1 --port "+MailPort+" --no-open") {
+                    UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Profile };
+                start.EnvironmentVariables["AGENT_MAIL_HOME"]=mailHome;
+                using (Process.Start(start)) { }
+                Notice("已请求启动邮箱；如工作台已运行，无需重复启动");
+            }
+            catch (Exception) { Notice("无法启动 Agent Mail"); }
+        }
+
+        async void OpenMailWeb(bool fromTray)
         {
             // Keep replies and changes to read state in Agent Mail. Check that
             // the optional workbench is serving this same local mailbox.
@@ -280,11 +299,11 @@ namespace ClawdIsland
                         !String.Equals(data.home,mailHome,StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException();
                 }
-                if (closed || !showMail || teamSelected) return;
+                if (closed || (!fromTray && (!showMail || teamSelected))) return;
                 using (Process.Start(new ProcessStartInfo(MailWeb) { UseShellExecute=true })) { }
                 Collapse();
             }
-            catch (Exception) { if (showMail && !teamSelected) Notice("未能连接该邮箱的本机工作台"); }
+            catch (Exception) { if (fromTray || (showMail && !teamSelected)) Notice("未能连接该邮箱的本机工作台"); }
         }
     }
 }

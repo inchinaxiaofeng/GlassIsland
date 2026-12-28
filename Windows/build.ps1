@@ -36,12 +36,13 @@ if ($Test) {
         & python.exe -I -B -S "$PSScriptRoot\Tests\TeamMailTests.py"
         if ($LASTEXITCODE -ne 0) { throw 'Team mail tests failed.' }
     } else { Write-Warning 'Python not installed, skipping optional team mail tests.' }
-    foreach ($name in 'Hud','Placement','Mail','ClaudeResume','ClaudeTerminal') {
+    foreach ($name in 'Hud','Placement','Mail','ClaudeResume','ClaudeTerminal','AntigravityWindow') {
         $unit = if ($name -eq 'Placement') { 'Desktop' } elseif ($name -eq 'Mail') { 'AgentMailStore' } else { $name }
         $exe = Join-Path $out "$($name)Tests.exe"
         $parts = @("$PSScriptRoot\$unit.cs")
-        if ($name -eq 'Hud') { $parts += "$PSScriptRoot\ClaudeTerminal.cs" }
+        if ($name -eq 'Hud') { $parts += @("$PSScriptRoot\ClaudeTerminal.cs","$PSScriptRoot\AntigravityWindow.cs") }
         if ($name -in 'Hud','ClaudeTerminal') { $parts += @("$PSScriptRoot\ClaudeResume.cs","$PSScriptRoot\AgentTerminal.cs") }
+        if ($name -eq 'AntigravityWindow') { $parts += @("$PSScriptRoot\ClaudeTerminal.cs","$PSScriptRoot\ClaudeResume.cs") }
         Invoke-IslandCompiler ($refs + @('/target:exe',"/out:$exe","$PSScriptRoot\Tests\$($name)Tests.cs") + $parts)
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "$name tests failed." }
