@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -92,13 +93,45 @@ def project_short_name(session: dict) -> str:
     return ws.split("/")[-1]
 
 
+def clean_card_text(raw: str) -> str:
+    """Normalize session title/request text, stripping attachment preambles and quote prefixes."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    m_req = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", text, flags=re.S)
+    if m_req:
+        text = m_req.group(1).strip()
+    else:
+        text = re.sub(r"</?USER_REQUEST>", "", text)
+        text = re.split(r"<ADDITIONAL_METADATA>|<EPHEMERAL_MESSAGE>", text, maxsplit=1)[0].strip()
+    if text.startswith("# Files mentioned by the user:"):
+        m = re.search(r"## My request(?: for Codex)?:", text)
+        if not m:
+            return ""
+        text = text[m.end():].strip()
+    idx = text.find("<image name=")
+    if idx != -1:
+        text = text[:idx].strip()
+    text = re.sub(r"^@\[Quote\]\s*", "", text)
+    text = " ".join(text.split())
+    return "" if text == "等待新任务" else text
+
+
 def session_title_and_preview(session: dict) -> tuple:
     """Return (bold_title, optional_secondary_preview), avoiding duplicate/blank lines."""
-    title = (session.get("title") or "").strip()
-    task = (session.get("task") or session.get("requestPreview") or "").strip()
+    title = clean_card_text(
+        session.get("conversationTitle")
+        or session.get("title")
+        or session.get("firstTask")
+        or ""
+    )
+    if "requestPreview" in session and session.get("requestPreview") is not None:
+        task = clean_card_text(session.get("requestPreview") or "")
+    else:
+        task = clean_card_text(session.get("task") or "")
     if title and task and title != task:
         return title, task
-    primary = title or task or (session.get("id") or "")[:8]
+    primary = title or task or f"会话 {str(session.get('id') or '')[-8:]}"
     return primary, ""
 
 
@@ -266,6 +299,11 @@ class KitDataBridge:
         self.hud_url = hud_url.rstrip("/")
         self.hud_online = False
         self._daily_db = self._import_daily_db()
+        self._ls_titles = {}
+        self._ls_titles_ts = 0.0
+        self._codex_titles = {}
+        self._codex_index_mtime = -1.0
+        self._transcript_titles = {}
 
     def _import_daily_db(self):
         if str(KIT_SCRIPTS_DIR) not in sys.path and KIT_SCRIPTS_DIR.exists():
@@ -292,16 +330,142 @@ class KitDataBridge:
         try:
             d = self._http_json("/api/state", timeout=0.35)
             self.hud_online = True
-            sessions = d.get("sessions") or []
+            sessions = self._sort_sessions(d.get("sessions") or [])
+            self._enrich_session_titles(sessions)
             todos = d.get("todos") or []
-            return self._sort_sessions(sessions), todos
+            return sessions, todos
         except Exception:
             self.hud_online = False
 
         # 2. Local fallback: read ~/.cache/agy-sessions.json + tasks.db directly
         sessions = self._load_local_sessions()
+        self._enrich_session_titles(sessions)
         todos = self._load_local_todos()
         return sessions, todos
+
+    def _refresh_ls_titles(self) -> None:
+        now = time.time()
+        if now - self._ls_titles_ts < 15.0:
+            return
+        self._ls_titles_ts = now
+        addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+        token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+        if not addr or not token:
+            ep = CACHE_DIR / "agy-ls-endpoint.json"
+            if ep.exists():
+                try:
+                    d = json.loads(ep.read_text(encoding="utf-8"))
+                    addr = addr or str(d.get("address") or "").strip()
+                    token = token or str(d.get("token") or "").strip()
+                except Exception:
+                    return
+        if not addr or not token:
+            return
+        try:
+            req = urllib.request.Request(
+                f"http://{addr}/product.v1.ConversationService/ListConversations",
+                data=json.dumps({"pageSize": 40, "includeArchived": False}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Connect-Protocol-Version": "1",
+                    "x-antigravity-csrf-token": token,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=0.85) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for conv in data.get("conversations") or []:
+                cid = str(conv.get("id") or "")
+                ann = conv.get("annotations") or {}
+                st = conv.get("state") or {}
+                ttl = clean_card_text(ann.get("title") or st.get("summary") or "")
+                if cid and ttl:
+                    self._ls_titles[cid] = ttl
+        except Exception:
+            pass
+
+    def _refresh_codex_titles(self, index_path: Path = None) -> None:
+        idx = index_path or (Path.home() / ".codex" / "session_index.jsonl")
+        if not idx.exists():
+            return
+        try:
+            mtime = idx.stat().st_mtime
+            if mtime == self._codex_index_mtime:
+                return
+            self._codex_index_mtime = mtime
+            titles = {}
+            for line in idx.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    sid = str(obj.get("id") or "")
+                    name = clean_card_text(obj.get("thread_name") or obj.get("title") or "")
+                    if sid and name:
+                        titles[sid] = name
+                except Exception:
+                    continue
+            self._codex_titles = titles
+        except Exception:
+            pass
+
+    def _first_transcript_prompt(self, cid: str) -> str:
+        if cid in self._transcript_titles:
+            return self._transcript_titles[cid]
+        tr = Path.home() / ".gemini" / "antigravity" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        found = ""
+        if tr.exists():
+            try:
+                with tr.open("r", encoding="utf-8", errors="ignore") as fp:
+                    for _ in range(40):
+                        line = fp.readline(65536)
+                        if not line:
+                            break
+                        obj = json.loads(line)
+                        if obj.get("type") in ("USER_INPUT", "user_input", "user"):
+                            txt = clean_card_text(obj.get("content") or obj.get("text") or "")
+                            if txt:
+                                found = txt[:90]
+                                break
+            except Exception:
+                pass
+        self._transcript_titles[cid] = found
+        return found
+
+    def _enrich_session_titles(self, sessions: list) -> None:
+        """Fill missing conversationTitle from Antigravity LS / transcript or Codex index."""
+        need_agy = False
+        need_codex = False
+        for s in sessions:
+            if s.get("conversationTitle") or s.get("title"):
+                continue
+            src = (s.get("source") or "").lower()
+            cid = str(s.get("id") or "")
+            if "codex" in src or cid.startswith("codex:"):
+                need_codex = True
+            elif cid:
+                need_agy = True
+
+        if need_agy:
+            self._refresh_ls_titles()
+        if need_codex:
+            self._refresh_codex_titles()
+
+        for s in sessions:
+            if s.get("conversationTitle") or s.get("title"):
+                continue
+            cid = str(s.get("id") or "")
+            src = (s.get("source") or "").lower()
+            if "codex" in src or cid.startswith("codex:"):
+                raw_id = cid.split(":", 1)[1] if cid.startswith("codex:") else cid
+                ttl = self._codex_titles.get(raw_id, "")
+                if ttl:
+                    s["conversationTitle"] = ttl
+            elif cid:
+                ttl = self._ls_titles.get(cid) or self._first_transcript_prompt(cid)
+                if ttl:
+                    s["conversationTitle"] = ttl
 
     def _sort_sessions(self, items: list) -> list:
         out = list(items)
@@ -488,3 +652,145 @@ class KitDataBridge:
             except Exception:
                 pass
         return {"plan_needed": False, "nagged_ids": []}
+
+
+DESK_FILTERS = [
+    ("all", "未完成"),
+    ("today", "今天"),
+    ("follow", "跟进中"),
+    ("done", "已完成"),
+]
+
+
+def filter_todos_by_desk(todos: list, meta_by_id: dict, filter_key: str, desk_date: str = "") -> list:
+    """Filter todos using Desk metadata, matching macOS FloatingPanel/Desk.swift."""
+    today_str = desk_date or date.today().strftime("%Y-%m-%d")
+    out = []
+    for t in todos:
+        is_done = t.get("status") == "done"
+        if filter_key == "done":
+            if is_done:
+                out.append(t)
+            continue
+        if is_done:
+            continue
+        if filter_key == "all":
+            out.append(t)
+        elif filter_key == "follow":
+            m = meta_by_id.get(t.get("id"))
+            if m and m.get("following"):
+                out.append(t)
+        elif filter_key == "today":
+            m = meta_by_id.get(t.get("id"))
+            if not m:
+                out.append(t)
+            else:
+                due = str(m.get("due") or "")
+                created = str(m.get("created") or "")
+                if not due:
+                    if created.startswith(today_str) or int(t.get("is_daily") or 0) != 0:
+                        out.append(t)
+                elif due[:10] <= today_str:
+                    out.append(t)
+    return out
+
+
+class DeskBridge:
+    """Optional bridge to ~/.gemini/config/scripts/clawd_desk.py (stdin/stdout JSON)."""
+
+    def __init__(self, script_path: Path = None):
+        self.script_path = Path(script_path) if script_path else (KIT_SCRIPTS_DIR / "clawd_desk.py")
+        self.data = {"items": [], "tasks": [], "done": [], "sync": "", "date": "", "path": ""}
+        self.meta_by_id = {}
+        self.last_refresh = 0.0
+
+    @property
+    def available(self) -> bool:
+        return self.script_path.exists()
+
+    def _call(self, request: dict, timeout: float = 6.0) -> dict:
+        if not self.available:
+            return {}
+        payload = json.dumps(request, ensure_ascii=False) + "\n"
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-IB", str(self.script_path)],
+                input=payload,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                return {}
+            parsed = json.loads(proc.stdout)
+            if isinstance(parsed, dict):
+                self._ingest(parsed)
+                return parsed
+        except Exception:
+            pass
+        return {}
+
+    def _ingest(self, parsed: dict) -> None:
+        if "tasks" in parsed or "items" in parsed:
+            self.data = {
+                "items": parsed.get("items") or [],
+                "tasks": parsed.get("tasks") or [],
+                "done": parsed.get("done") or [],
+                "sync": str(parsed.get("sync") or ""),
+                "date": str(parsed.get("date") or ""),
+                "path": str(parsed.get("path") or ""),
+            }
+            self.meta_by_id = {
+                int(t["id"]): t for t in self.data["tasks"] if isinstance(t, dict) and "id" in t
+            }
+            self.last_refresh = time.time()
+
+    def refresh(self, force: bool = False, min_interval: float = 12.0) -> dict:
+        if not self.available:
+            return self.data
+        if not force and (time.time() - self.last_refresh) < min_interval:
+            return self.data
+        self._call({})
+        return self.data
+
+    def accept(self, source: str, version: str, title: str = "", level: str = "", due: str = "") -> dict:
+        req = {"action": "accept", "source": source, "version": version}
+        if title:
+            req["title"] = title
+        if level:
+            req["level"] = level
+        if due:
+            req["due"] = due
+        return self._call(req)
+
+    def ignore(self, source: str, version: str) -> dict:
+        return self._call({"action": "ignore", "source": source, "version": version})
+
+    def toggle_follow(self, tid: int) -> dict:
+        return self._call({"action": "follow", "id": str(tid)})
+
+    def open_local_page(self) -> str:
+        if not self.available:
+            return "未安装本地收件箱扩展"
+        if not self.data.get("path"):
+            self.refresh(force=True)
+        p = self.data.get("path") or ""
+        if p and Path(p).exists():
+            opener = shutil.which("xdg-open") or shutil.which("google-chrome") or shutil.which("firefox")
+            if opener:
+                subprocess.Popen([opener, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return f"已打开 {Path(p).name}"
+        return "未找到本地检索页"
+
+    def open_source_url(self, url: str) -> str:
+        u = (url or "").strip()
+        if not u:
+            return "无原文链接"
+        if u.startswith(("https://", "http://", "feishu://")) or (
+            u.startswith("file://") and u.lower().endswith((".html", ".htm"))
+        ):
+            opener = shutil.which("xdg-open")
+            if opener:
+                subprocess.Popen([opener, u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return "已打开原文链接"
+        return "无法打开原文链接"

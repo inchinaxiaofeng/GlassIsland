@@ -114,6 +114,86 @@ class TestLinuxGlassIsland(unittest.TestCase):
         db.save_position_pref(512, 16, monitor_key="0_0_1920x1080")
         self.assertEqual(db.load_position_pref("0_0_1920x1080"), (512, 16))
 
+    def test_two_line_title_and_preview_cleaning(self):
+        # Distinct conversationTitle + task -> 2 lines
+        ttl, prev = db.session_title_and_preview({
+            "id": "abc12345",
+            "conversationTitle": "Monitoring Antigravity Processes",
+            "task": "@[Quote] 为什么现在没有双层标题",
+        })
+        self.assertEqual(ttl, "Monitoring Antigravity Processes")
+        self.assertEqual(prev, "为什么现在没有双层标题")
+
+        # Duplicate normalized title & task -> single line only
+        ttl2, prev2 = db.session_title_and_preview({
+            "id": "abc12345",
+            "conversationTitle": "检查导出",
+            "requestPreview": "  检查导出 \n",
+        })
+        self.assertEqual(ttl2, "检查导出")
+        self.assertEqual(prev2, "")
+
+        # Attachment preamble stripped
+        ttl3, prev3 = db.session_title_and_preview({
+            "id": "abc12345",
+            "task": "# Files mentioned by the user:\n- a.py\n## My request:\n修一下样式 <image name=x.png>",
+        })
+        self.assertEqual(ttl3, "修一下样式")
+        self.assertEqual(prev3, "")
+
+    def test_codex_session_index_enrichment(self):
+        idx_file = Path(self.tmp_dir.name) / "session_index.jsonl"
+        idx_file.write_text(
+            json.dumps({"id": "0199-test", "thread_name": "重构缓存模块"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        bridge = db.KitDataBridge(hud_url="http://127.0.0.1:1")
+        bridge._refresh_codex_titles(index_path=idx_file)
+        self.assertEqual(bridge._codex_titles.get("0199-test"), "重构缓存模块")
+
+    def test_desk_filter_modes(self):
+        todos = [
+            {"id": 1, "title": "今日任务", "status": "todo", "is_daily": 0},
+            {"id": 2, "title": "跟进事项", "status": "todo", "is_daily": 0},
+            {"id": 3, "title": "每日固定", "status": "todo", "is_daily": 1},
+            {"id": 4, "title": "已完成项", "status": "done", "is_daily": 0},
+        ]
+        meta = {
+            1: {"id": 1, "due": "2026-12-28", "created": "2026-12-27", "following": False},
+            2: {"id": 2, "due": "2026-12-30", "created": "2026-12-26", "following": True},
+            3: {"id": 3, "due": "", "created": "2026-12-20", "following": False},
+            4: {"id": 4, "due": "", "created": "2026-12-28", "following": False},
+        }
+        self.assertEqual([t["id"] for t in db.filter_todos_by_desk(todos, meta, "all", "2026-12-28")], [1, 2, 3])
+        self.assertEqual([t["id"] for t in db.filter_todos_by_desk(todos, meta, "today", "2026-12-28")], [1, 3])
+        self.assertEqual([t["id"] for t in db.filter_todos_by_desk(todos, meta, "follow", "2026-12-28")], [2])
+        self.assertEqual([t["id"] for t in db.filter_todos_by_desk(todos, meta, "done", "2026-12-28")], [4])
+
+    def test_desk_bridge_missing_and_mock_script(self):
+        # Missing script -> graceful disabled state
+        missing = db.DeskBridge(script_path=Path(self.tmp_dir.name) / "nonexistent.py")
+        self.assertFalse(missing.available)
+        self.assertEqual(missing.refresh(force=True)["items"], [])
+
+        # Mock desk script -> parses items/tasks/follow action
+        mock_script = Path(self.tmp_dir.name) / "mock_desk.py"
+        mock_script.write_text(
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.readline() or '{}')\n"
+            "f = req.get('action') == 'follow'\n"
+            "print(json.dumps({'items':[{'source':'om_1','version':'v1','title':'候选事项','level':'P1','project':'Demo','origin':'飞书','note':'核对','due':'','url':'','previous':'','closed':False}],"
+            "'tasks':[{'id':1,'following':f,'project':'Demo','origin':'Codex','url':'','due':'','created':'2026-12-28'}],"
+            "'done':[],'sync':'ok','date':'2026-12-28','path':''}))\n",
+            encoding="utf-8",
+        )
+        desk = db.DeskBridge(script_path=mock_script)
+        self.assertTrue(desk.available)
+        d = desk.refresh(force=True)
+        self.assertEqual(len(d["items"]), 1)
+        self.assertFalse(desk.meta_by_id[1]["following"])
+        desk.toggle_follow(1)
+        self.assertTrue(desk.meta_by_id[1]["following"])
+
     def test_mock_hud_http_bridge(self):
         MockHudHandler.requests_log = []
         MockHudHandler.state_payload = {

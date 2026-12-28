@@ -43,6 +43,8 @@ PILL_H = 40
 SHADOW_PAD = 14
 HEADER_H = 54
 PROGRESS_H = 26
+DESK_FILTER_H = 32
+CAND_H = 68
 POMO_H = 34
 ROW_H = 60
 ROW_GAP = 8
@@ -74,6 +76,8 @@ THEMES = {
         "accent_orange": (0.945, 0.420, 0.220, 1.0),
         "accent_green": (0.125, 0.655, 0.445, 1.0),
         "accent_red": (0.860, 0.215, 0.235, 1.0),
+        "accent_blue": (0.080, 0.460, 0.880, 1.0),
+        "inbox_bg": (0.890, 0.945, 0.995, 0.78),
         "shadow": (0.12, 0.18, 0.28, 0.045),
     },
     "dark": {
@@ -99,6 +103,8 @@ THEMES = {
         "accent_orange": (0.985, 0.500, 0.295, 1.0),
         "accent_green": (0.280, 0.840, 0.600, 1.0),
         "accent_red": (0.980, 0.400, 0.430, 1.0),
+        "accent_blue": (0.360, 0.740, 0.990, 1.0),
+        "inbox_bg": (0.120, 0.280, 0.480, 0.28),
         "shadow": (0.0, 0.0, 0.0, 0.085),
     },
 }
@@ -247,10 +253,14 @@ class GlassIslandWindow(Gtk.Window):
             self.set_visual(visual)
 
         self.bridge = db.KitDataBridge(hud_url=hud_url)
+        self.desk = db.DeskBridge()
+        self.desk_filter = "all"
         self.transitions = db.TransitionTracker()
         self.theme_name = db.load_theme_pref()
 
         self.sessions, self.todos = self.bridge.fetch_state()
+        if self.desk.available:
+            self.desk.refresh(force=True)
         self.transitions.update(self.sessions)
         self.expanded = start_expanded
         self.active_tab = "sessions"
@@ -280,9 +290,12 @@ class GlassIslandWindow(Gtk.Window):
         self.tab_todo_rect = (0, 0, 0, 0)
         self.collapse_rect = (0, 0, 0, 0)
         self.add_btn_rect = (0, 0, 0, 0)
+        self.desk_btn_rect = (0, 0, 0, 0)
         self.report_btn_rect = (0, 0, 0, 0)
         self.theme_btn_rect = (0, 0, 0, 0)
         self.pomo_stop_rect = (0, 0, 0, 0)
+        self.desk_filter_rects = []
+        self.cand_rects = []
         self.session_rects = []
         self.todo_rects = []
         self.hover_tag = ""
@@ -382,7 +395,14 @@ class GlassIslandWindow(Gtk.Window):
 
     def _session_card_h(self, s: dict) -> int:
         _, preview = db.session_title_and_preview(s)
-        return 74 if preview else ROW_H
+        return 78 if preview else ROW_H
+
+    def _visible_todos(self) -> list:
+        if not self.desk.available:
+            return self.todos
+        return db.filter_todos_by_desk(
+            self.todos, self.desk.meta_by_id, self.desk_filter, self.desk.data.get("date", "")
+        )
 
     def _calc_content_and_view_h(self, tab: str) -> tuple:
         if tab == "sessions":
@@ -391,21 +411,28 @@ class GlassIslandWindow(Gtk.Window):
             else:
                 content_h = sum(self._session_card_h(s) for s in self.sessions) + max(0, len(self.sessions) - 1) * ROW_GAP
         else:
-            if not self.todos:
+            cands = self.desk.data.get("items", []) if self.desk.available else []
+            vis_todos = self._visible_todos()
+            heights = [CAND_H] * len(cands) + [self._todo_card_h(t) for t in vis_todos]
+            if not heights:
                 content_h = ROW_H
             else:
-                content_h = sum(self._todo_card_h(t) for t in self.todos) + max(0, len(self.todos) - 1) * ROW_GAP
+                content_h = sum(heights) + max(0, len(heights) - 1) * ROW_GAP
         return content_h, min(content_h, MAX_LIST_H)
 
     def _calc_size(self) -> tuple:
         if not self.expanded:
             extra_w = 56 if self._pomo_active() else 0
+            if self.desk.available and self.desk.data.get("items"):
+                extra_w += 48
             return (PILL_W + extra_w + SHADOW_PAD * 2, PILL_H + SHADOW_PAD * 2)
         extra = 0
         if self._pomo_active():
             extra += POMO_H + 8
         if self.active_tab == "todos":
             extra += PROGRESS_H
+            if self.desk.available:
+                extra += DESK_FILTER_H
         content_h, view_h = self._calc_content_and_view_h(self.active_tab)
         ms = max(0.0, float(content_h - view_h))
         self.max_scroll[self.active_tab] = ms
@@ -474,6 +501,8 @@ class GlassIslandWindow(Gtk.Window):
 
         if now - self.last_poll >= 1.0:
             self.sessions, self.todos = self.bridge.fetch_state()
+            if self.desk.available:
+                self.desk.refresh(min_interval=12.0 if self.expanded else 55.0)
             self.transitions.update(self.sessions, now)
             self._update_size()
             self.last_poll = now
@@ -581,12 +610,37 @@ class GlassIslandWindow(Gtk.Window):
                 if self._in(event.x, event.y, self.add_btn_rect):
                     self._open_todo_dialog()
                     return True
+                if self._in(event.x, event.y, self.desk_btn_rect):
+                    self._show_toast(self.desk.open_local_page())
+                    return True
                 if self._in(event.x, event.y, self.report_btn_rect):
                     self._show_toast(self.bridge.open_daily_report(prefer_html=True))
                     return True
                 if self._in(event.x, event.y, self.theme_btn_rect):
                     self._toggle_theme()
                     return True
+                if self.active_tab == "todos":
+                    for rect, fkey in self.desk_filter_rects:
+                        if self._in(event.x, event.y, rect):
+                            self.desk_filter = fkey
+                            self.scroll_y["todos"] = 0.0
+                            self._update_size()
+                            self.area.queue_draw()
+                            return True
+                    for card_r, acc_r, ign_r, item in self.cand_rects:
+                        if self._in(event.x, event.y, acc_r):
+                            self.desk.accept(item.get("source", ""), item.get("version", ""))
+                            self._refresh_now()
+                            self._show_toast("✔ 已加入待办")
+                            return True
+                        if self._in(event.x, event.y, ign_r):
+                            self.desk.ignore(item.get("source", ""), item.get("version", ""))
+                            self._refresh_now()
+                            self._show_toast("已忽略该候选")
+                            return True
+                        if self._in(event.x, event.y, card_r) and item.get("url"):
+                            self._show_toast(self.desk.open_source_url(item["url"]))
+                            return True
                 if self._pomo_active() and self._in(event.x, event.y, self.pomo_stop_rect):
                     self.pomo_task_id = None
                     self.pomo_end_ts = 0.0
@@ -665,13 +719,33 @@ class GlassIslandWindow(Gtk.Window):
                 ("tab_sess", self.tab_sess_rect),
                 ("tab_todo", self.tab_todo_rect),
                 ("add_btn", self.add_btn_rect),
+                ("desk_btn", self.desk_btn_rect),
                 ("report_btn", self.report_btn_rect),
                 ("theme_btn", self.theme_btn_rect),
                 ("pomo_stop", self.pomo_stop_rect),
             ):
                 if self._in(event.x, event.y, rect):
                     tag = name
+                    if name == "desk_btn":
+                        tip = "打开本地待办检索页与工作总结"
                     break
+            if not tag and self.active_tab == "todos":
+                for i, (r, fkey) in enumerate(self.desk_filter_rects):
+                    if self._in(event.x, event.y, r):
+                        tag, idx = "desk_filter", i
+                        break
+            if not tag and self.active_tab == "todos":
+                for i, (r, ar, ir, item) in enumerate(self.cand_rects):
+                    if self._in(event.x, event.y, ar):
+                        tag, idx, tip = "cand_acc", i, "确认加入正式待办"
+                        break
+                    if self._in(event.x, event.y, ir):
+                        tag, idx, tip = "cand_ign", i, "忽略此候选"
+                        break
+                    if self._in(event.x, event.y, r):
+                        tag, idx = "cand_card", i
+                        tip = f"[待确认] {item.get('title','')}\n{item.get('origin','')} {item.get('note','')}".strip()
+                        break
             if not tag and self.active_tab == "sessions":
                 for i, (r, s) in enumerate(self.session_rects):
                     if self._in(event.x, event.y, r):
@@ -721,12 +795,22 @@ class GlassIslandWindow(Gtk.Window):
 
     def _show_todo_menu(self, event, t: dict):
         menu = Gtk.Menu()
-        for label, cb in [
+        items = [
             ("✏️ 编辑任务", lambda: self._open_todo_dialog(t)),
             ("🍅 开始 25 分钟专注", lambda: self._start_pomo(t)),
             ("⏰ 15 分钟后再催", lambda: (self.bridge.snooze_todo(t["id"], 15), self._show_toast("⏰ 已推迟 15 分钟"))),
-            ("🗑 删除任务", lambda: (self.bridge.delete_todo(t["id"]), self._refresh_now())),
-        ]:
+        ]
+        if self.desk.available:
+            meta = self.desk.meta_by_id.get(t["id"]) or {}
+            is_f = bool(meta.get("following"))
+            items.append((
+                "☆ 取消跟进" if is_f else "⭐ 标记跟进",
+                lambda: (self.desk.toggle_follow(t["id"]), self._refresh_now(), self._show_toast("已取消跟进" if is_f else "⭐ 已加入跟进中")),
+            ))
+            if meta.get("url"):
+                items.append(("🔗 打开原文链接", lambda u=meta["url"]: self._show_toast(self.desk.open_source_url(u))))
+        items.append(("🗑 删除任务", lambda: (self.bridge.delete_todo(t["id"]), self._refresh_now())))
+        for label, cb in items:
             it = Gtk.MenuItem(label=label)
             it.connect("activate", lambda *_, fn=cb: fn())
             menu.append(it)
@@ -752,6 +836,8 @@ class GlassIslandWindow(Gtk.Window):
             ("✨ 立即用 Codex 总结今日", lambda: self._show_toast(self.bridge.trigger_recap(False))),
             ("🧹 清理已完成", lambda: (self.bridge.clear_finished_sessions() if self.active_tab == "sessions" else self.bridge.clear_completed_todos(), self._refresh_now())),
         ]
+        if self.desk.available:
+            items.insert(3, ("📊 打开本地待办检索页 / 工作总结", lambda: self._show_toast(self.desk.open_local_page())))
         for label, cb in items:
             it = Gtk.MenuItem(label=label)
             it.connect("activate", lambda *_, fn=cb: fn())
@@ -765,10 +851,19 @@ class GlassIslandWindow(Gtk.Window):
 
     def _refresh_now(self):
         self.sessions, self.todos = self.bridge.fetch_state()
+        if self.desk.available:
+            self.desk.refresh(force=True)
         self._update_size()
         self.area.queue_draw()
 
     # ---------- Drawing Primitives ----------
+    def _measure_text_w(self, cr, text, font_desc) -> float:
+        layout = PangoCairo.create_layout(cr)
+        layout.set_font_description(Pango.FontDescription(font_desc))
+        layout.set_text(text, -1)
+        w_px, _ = layout.get_pixel_size()
+        return float(w_px)
+
     def _draw_text(self, cr, text, x, y, font_desc, color, max_w=None, align="left", strikethrough=False, max_lines=1):
         layout = PangoCairo.create_layout(cr)
         layout.set_font_description(Pango.FontDescription(font_desc))
@@ -916,7 +1011,8 @@ class GlassIslandWindow(Gtk.Window):
 
         # 4. Todo checklist icon + count (clickable directly to Todos tab)
         tx = x + 146
-        self.pill_todo_rect = (tx - 6, y, 56, ph)
+        cands_cnt = len(self.desk.data.get("items", [])) if self.desk.available else 0
+        self.pill_todo_rect = (tx - 6, y, 102 if cands_cnt > 0 else 56, ph)
         cr.set_source_rgba(*th["text_secondary"])
         cr.set_line_width(1.6)
         cr.arc(tx + 4, y + 15, 2.5, 0, 2 * math.pi)
@@ -930,6 +1026,18 @@ class GlassIslandWindow(Gtk.Window):
         cr.line_to(tx + 17, y + 25)
         cr.stroke()
         self._draw_text(cr, db.format_count_badge(todos_rem), tx + 23, y + 10.5, "Noto Sans CJK SC Bold 10", th["text_primary"])
+
+        # 4b. Optional blue Desk inbox candidate badge
+        if cands_cnt > 0:
+            ix = tx + 52
+            rounded_rect(cr, ix, y + 6, 42, ph - 12, (ph - 12) / 2.0)
+            cr.set_source_rgba(*th["accent_blue"][:3], 0.24 if self._is_dark() else 0.18)
+            cr.fill()
+            rounded_rect(cr, ix + 0.5, y + 6.5, 41, ph - 13, (ph - 13) / 2.0)
+            cr.set_source_rgba(*th["accent_blue"][:3], 0.55)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            self._draw_text(cr, f"✉ {db.format_count_badge(cands_cnt)}", ix, y + 11, "Noto Sans CJK SC Bold 9", th["accent_blue"], max_w=42, align="center")
 
         # 5. Optional Pomodoro clock pill
         if self._pomo_active():
@@ -957,6 +1065,8 @@ class GlassIslandWindow(Gtk.Window):
         self.header_rect = (x, y, pw, HEADER_H)
         self.session_rects = []
         self.todo_rects = []
+        self.desk_filter_rects = []
+        self.cand_rects = []
 
         # Header: Clawd icon + title + segmented tabs + collapse chevron
         self._draw_clawd_icon(cr, x + 16, y + 17, scale=0.88)
@@ -1048,6 +1158,16 @@ class GlassIslandWindow(Gtk.Window):
         cr.fill()
         self._draw_text(cr, "📄 日报", self.report_btn_rect[0], fy + 16.5, "Noto Sans CJK SC Medium 9", th["text_primary"], max_w=70, align="center")
 
+        # Optional Desk local search & summary button
+        if self.desk.available:
+            self.desk_btn_rect = (x + pw - 198, fy + 10, 68, 32)
+            rounded_rect(cr, *self.desk_btn_rect, 16)
+            cr.set_source_rgba(*(th["btn_glass_hover"] if self.hover_tag == "desk_btn" else th["btn_glass"]))
+            cr.fill()
+            self._draw_text(cr, "📊 台账", self.desk_btn_rect[0], fy + 16.5, "Noto Sans CJK SC Medium 9", th["text_primary"], max_w=68, align="center")
+        else:
+            self.desk_btn_rect = (0, 0, 0, 0)
+
         return False
 
     def _draw_sessions(self, cr, card_x, cy, card_w, th):
@@ -1114,14 +1234,26 @@ class GlassIslandWindow(Gtk.Window):
                 cr.set_source_rgba(*th["accent_green"])
                 cr.fill()
 
-            # Row 1: Client + project colored name + right status
+            # Row 1: Client + fixed-color project pill + right status
             client = db.client_display_name(s)
             proj = db.project_short_name(s)
-            self._draw_text(cr, client, card_x + 46, cy + 9, "Noto Sans CJK SC Bold 8.6", th["text_secondary"])
+            client_font = "Noto Sans CJK SC Bold 8.6"
+            self._draw_text(cr, client, card_x + 46, cy + 9, client_font, th["text_secondary"])
             if proj:
-                c_offset = 46 + (48 if client == "Codex" else 76)
-                pcol = (*db.project_color_rgb(proj, dark=self._is_dark()), 0.96)
-                self._draw_text(cr, proj, card_x + c_offset, cy + 9, "Noto Sans CJK SC Medium 8.6", pcol, max_w=draw_w - c_offset - 88)
+                cw = self._measure_text_w(cr, client, client_font)
+                px = card_x + 46 + cw + 7
+                max_proj_w = max(44.0, (card_x + draw_w - 92) - px)
+                proj_font = "Noto Sans CJK SC Bold 7.8"
+                pw_txt = min(max_proj_w - 12, self._measure_text_w(cr, proj, proj_font))
+                pr, pg, pb = db.project_color_rgb(proj, dark=self._is_dark())
+                rounded_rect(cr, px, cy + 7.5, pw_txt + 12, 17, 8.5)
+                cr.set_source_rgba(pr, pg, pb, 0.18 if self._is_dark() else 0.13)
+                cr.fill()
+                rounded_rect(cr, px + 0.5, cy + 8.0, pw_txt + 11, 16, 8)
+                cr.set_source_rgba(pr, pg, pb, 0.38 if self._is_dark() else 0.30)
+                cr.set_line_width(0.8)
+                cr.stroke()
+                self._draw_text(cr, proj, px + 6, cy + 9.2, proj_font, (pr, pg, pb, 1.0), max_w=pw_txt + 2)
 
             since = float(s.get("statusSince") or s.get("updatedAt") or now)
             if st == "RUNNING":
@@ -1137,14 +1269,17 @@ class GlassIslandWindow(Gtk.Window):
                 st_col = th["accent_green"]
                 t_txt = db.format_completed_clock(since)
 
-            self._draw_text(cr, st_txt, card_x + draw_w - 84, cy + 9, "Noto Sans CJK SC Bold 8.6", st_col, max_w=74, align="right")
-            self._draw_text(cr, t_txt, card_x + draw_w - 84, cy + 31, "Noto Mono 8", th["text_muted"], max_w=74, align="right")
+            self._draw_text(cr, st_txt, card_x + draw_w - 86, cy + 9, "Noto Sans CJK SC Bold 8.6", st_col, max_w=76, align="right")
 
-            # Row 2 (+ optional Row 3): Bold title + secondary preview
+            # Row 2 (+ optional Row 3): Bold conversation title + secondary latest request preview
             ttl, prev = db.session_title_and_preview(s)
-            self._draw_text(cr, ttl, card_x + 46, cy + 29, "Noto Sans CJK SC Bold 9.6", th["text_primary"], max_w=draw_w - 134)
             if prev:
-                self._draw_text(cr, prev, card_x + 46, cy + 50, "Noto Sans CJK SC 8.2", th["text_secondary"], max_w=draw_w - 64)
+                self._draw_text(cr, ttl, card_x + 46, cy + 29, "Noto Sans CJK SC Bold 9.6", th["text_primary"], max_w=draw_w - 60)
+                self._draw_text(cr, prev, card_x + 46, cy + 52, "Noto Sans CJK SC 8.3", th["text_secondary"], max_w=draw_w - 128)
+                self._draw_text(cr, t_txt, card_x + draw_w - 78, cy + 52.5, "Noto Mono 8", th["text_muted"], max_w=68, align="right")
+            else:
+                self._draw_text(cr, ttl, card_x + 46, cy + 30, "Noto Sans CJK SC Bold 9.6", th["text_primary"], max_w=draw_w - 128)
+                self._draw_text(cr, t_txt, card_x + draw_w - 78, cy + 31.5, "Noto Mono 8", th["text_muted"], max_w=68, align="right")
 
         cr.restore()
         self._draw_scrollbar(cr, card_x + card_w - 2, list_top, view_h, content_h, sy, th)
@@ -1165,11 +1300,39 @@ class GlassIslandWindow(Gtk.Window):
             cr.fill()
         cy += PROGRESS_H
 
-        if not self.todos:
+        # Optional Desk 4-way filter segmented bar (未完成 | 今天 | 跟进中 | 已完成)
+        if self.desk.available:
+            rounded_rect(cr, card_x, cy, card_w, 26, 9)
+            cr.set_source_rgba(*th["seg_bg"])
+            cr.fill()
+            seg_w = (card_w - 4) / 4.0
+            for idx, (fkey, flabel) in enumerate(db.DESK_FILTERS):
+                rx = card_x + 2 + idx * seg_w
+                rect = (rx, cy + 2, seg_w, 22)
+                self.desk_filter_rects.append((rect, fkey))
+                active = self.desk_filter == fkey
+                if active:
+                    rounded_rect(cr, *rect, 7)
+                    cr.set_source_rgba(*th["seg_active"])
+                    cr.fill()
+                cnt = len(db.filter_todos_by_desk(self.todos, self.desk.meta_by_id, fkey, self.desk.data.get("date", "")))
+                lbl = f"{flabel} {cnt}" if cnt > 0 else flabel
+                self._draw_text(
+                    cr, lbl, rx, cy + 5.5,
+                    "Noto Sans CJK SC Bold 7.8" if active else "Noto Sans CJK SC 7.8",
+                    th["text_primary"] if active else th["text_secondary"],
+                    max_w=seg_w, align="center",
+                )
+            cy += DESK_FILTER_H
+
+        cands = self.desk.data.get("items", []) if self.desk.available else []
+        vis_todos = self._visible_todos()
+        if not cands and not vis_todos:
             rounded_rect(cr, card_x, cy, card_w, ROW_H, 14)
             cr.set_source_rgba(*th["card_bg"])
             cr.fill()
-            self._draw_text(cr, "暂无今日待办 · 点左下角「+ 添加任务」", card_x, cy + 20, "Noto Sans CJK SC 9", th["text_muted"], max_w=card_w, align="center")
+            empty_msg = "当前筛选下暂无待办" if self.desk.available and self.todos else "暂无今日待办 · 点左下角「+ 添加任务」"
+            self._draw_text(cr, empty_msg, card_x, cy + 20, "Noto Sans CJK SC 9", th["text_muted"], max_w=card_w, align="center")
             return
 
         content_h, view_h = self._calc_content_and_view_h("todos")
@@ -1182,7 +1345,42 @@ class GlassIslandWindow(Gtk.Window):
         cr.clip()
 
         cur_y = list_top - sy
-        for t in self.todos:
+        # Render pending Desk inbox candidates (blue cards)
+        for item in cands:
+            cy = cur_y
+            cur_y += CAND_H + ROW_GAP
+            if cy + CAND_H < list_top or cy > list_bot:
+                continue
+            ht, hb = max(cy, list_top), min(cy + CAND_H, list_bot)
+            cr_rect = (card_x, ht, draw_w, max(0, hb - ht))
+            acc_r = (card_x + draw_w - 102, cy + CAND_H - 27, 46, 20)
+            ign_r = (card_x + draw_w - 50, cy + CAND_H - 27, 42, 20)
+            self.cand_rects.append((cr_rect, acc_r, ign_r, item))
+
+            rounded_rect(cr, card_x, cy, draw_w, CAND_H, 14)
+            cr.set_source_rgba(*th["inbox_bg"])
+            cr.fill()
+            rounded_rect(cr, card_x + 0.5, cy + 0.5, draw_w - 1, CAND_H - 1, 14)
+            cr.set_source_rgba(*th["accent_blue"][:3], 0.55)
+            cr.set_line_width(1.2)
+            cr.stroke()
+
+            meta_line = " · ".join(p for p in ("✉ 待确认", item.get("project"), item.get("origin"), item.get("level")) if p)
+            self._draw_text(cr, meta_line, card_x + 12, cy + 7, "Noto Sans CJK SC Bold 7.8", th["accent_blue"], max_w=draw_w - 24)
+            self._draw_text(cr, item.get("title") or "", card_x + 12, cy + 24, "Noto Sans CJK SC Bold 9.2", th["text_primary"], max_w=draw_w - 24)
+            if item.get("note"):
+                self._draw_text(cr, item["note"], card_x + 12, cy + 45, "Noto Sans CJK SC 7.8", th["text_secondary"], max_w=draw_w - 122)
+
+            rounded_rect(cr, *acc_r, 8)
+            cr.set_source_rgba(*th["accent_blue"])
+            cr.fill()
+            self._draw_text(cr, "加入", acc_r[0], acc_r[1] + 2.5, "Noto Sans CJK SC Bold 7.6", (1.0, 1.0, 1.0, 0.98), max_w=46, align="center")
+            rounded_rect(cr, *ign_r, 8)
+            cr.set_source_rgba(*th["seg_bg"])
+            cr.fill()
+            self._draw_text(cr, "忽略", ign_r[0], ign_r[1] + 2.5, "Noto Sans CJK SC 7.6", th["text_secondary"], max_w=42, align="center")
+
+        for t in vis_todos:
             ch = self._todo_card_h(t)
             cy = cur_y
             cur_y += ch + ROW_GAP
@@ -1247,6 +1445,16 @@ class GlassIslandWindow(Gtk.Window):
                 tags.append("🔁每日")
             if t.get("pomo_count"):
                 tags.append(f"🍅×{t['pomo_count']}")
+            if self.desk.available:
+                dmeta = self.desk.meta_by_id.get(t["id"]) or {}
+                if dmeta.get("following"):
+                    tags.append("⭐跟进中")
+                if dmeta.get("project"):
+                    tags.append(f"#{dmeta['project']}")
+                if dmeta.get("origin"):
+                    tags.append(dmeta["origin"])
+                if dmeta.get("url"):
+                    tags.append("🔗原文")
             self._draw_text(cr, " · ".join(tags), card_x + 36, my, "Noto Mono Bold 7.6", pcol, max_w=draw_w - 52)
 
         cr.restore()
