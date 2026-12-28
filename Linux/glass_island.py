@@ -38,8 +38,8 @@ if str(SCRIPT_DIR) not in sys.path:
 import data_bridge as db  # noqa: E402
 
 PANEL_W = 406
-PILL_W = 204
-PILL_H = 40
+PILL_W = 196
+PILL_H = 38
 SHADOW_PAD = 14
 HEADER_H = 54
 PROGRESS_H = 26
@@ -58,8 +58,8 @@ THEMES = {
         "panel_bg_bot": (0.910, 0.935, 0.975, 0.89),
         "panel_rim": (1.0, 1.0, 1.0, 0.82),
         "panel_outer_rim": (0.64, 0.72, 0.82, 0.45),
-        "pill_bg_top": (0.92, 0.94, 0.97, 0.84),
-        "pill_bg_bot": (0.86, 0.89, 0.93, 0.88),
+        "pill_bg_top": (0.895, 0.905, 0.925, 0.86),
+        "pill_bg_bot": (0.835, 0.848, 0.872, 0.91),
         "card_bg": (0.96, 0.97, 0.99, 0.56),
         "card_bg_hover": (1.0, 1.0, 1.0, 0.78),
         "card_bg_done": (0.94, 0.95, 0.97, 0.44),
@@ -885,6 +885,7 @@ class GlassIslandWindow(Gtk.Window):
         cr.set_source_rgba(*color)
         cr.move_to(x, y)
         PangoCairo.show_layout(cr, layout)
+        cr.new_path()
 
     def _draw_clawd_icon(self, cr, x, y, scale=0.85):
         cr.save()
@@ -967,10 +968,102 @@ class GlassIslandWindow(Gtk.Window):
         cr.set_source_rgba(*th["accent_orange"][:3], 0.60)
         cr.fill()
 
+    def _draw_text_centered_y(self, cr, text, x, cy, font_desc, color):
+        layout = PangoCairo.create_layout(cr)
+        layout.set_font_description(Pango.FontDescription(font_desc))
+        layout.set_text(text, -1)
+        _, h_px = layout.get_pixel_size()
+        cr.save()
+        cr.new_path()
+        cr.set_source_rgba(*color)
+        cr.move_to(x, cy - h_px / 2.0)
+        PangoCairo.show_layout(cr, layout)
+        cr.new_path()
+        cr.restore()
+
+    def _draw_tray_icon(self, cr, cx, cy, color):
+        """Draw macOS-style tray.fill inbox icon centered at (cx, cy)."""
+        cr.save()
+        cr.new_path()
+        cr.set_source_rgba(*color)
+        # Outer tray outline (top trapezoid)
+        cr.set_line_width(1.45)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.move_to(cx - 5.2, cy - 4.4)
+        cr.line_to(cx + 5.2, cy - 4.4)
+        cr.line_to(cx + 7.2, cy + 0.2)
+        cr.line_to(cx + 7.2, cy + 4.4)
+        cr.line_to(cx - 7.2, cy + 4.4)
+        cr.line_to(cx - 7.2, cy + 0.2)
+        cr.close_path()
+        cr.stroke()
+        # Filled lower tray body with center dip
+        cr.new_path()
+        cr.move_to(cx - 7.2, cy + 0.2)
+        cr.line_to(cx - 2.6, cy + 0.2)
+        cr.arc_negative(cx, cy + 0.2, 2.6, math.pi, 0)
+        cr.line_to(cx + 7.2, cy + 0.2)
+        cr.line_to(cx + 7.2, cy + 4.4)
+        cr.line_to(cx - 7.2, cy + 4.4)
+        cr.close_path()
+        cr.fill()
+        cr.restore()
+
+    def _draw_checklist_icon(self, cr, cx, cy, color):
+        """Draw macOS-style checklist icon (top checked circle + bottom hollow circle)."""
+        cr.save()
+        cr.set_source_rgba(*color)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        # Top filled circle with checkmark
+        cr.new_path()
+        cr.arc(cx - 4.5, cy - 4.0, 3.0, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+        cr.set_line_width(1.2)
+        cr.move_to(cx - 5.8, cy - 4.0)
+        cr.line_to(cx - 4.7, cy - 2.9)
+        cr.line_to(cx - 3.0, cy - 5.0)
+        cr.stroke()
+        # Top horizontal line
+        cr.set_source_rgba(*color)
+        cr.set_line_width(1.6)
+        cr.move_to(cx + 0.5, cy - 4.0)
+        cr.line_to(cx + 7.2, cy - 4.0)
+        cr.stroke()
+        # Bottom hollow circle
+        cr.new_path()
+        cr.arc(cx - 4.5, cy + 4.0, 2.7, 0, 2 * math.pi)
+        cr.set_line_width(1.45)
+        cr.stroke()
+        # Bottom horizontal line
+        cr.set_line_width(1.6)
+        cr.move_to(cx + 0.5, cy + 4.0)
+        cr.line_to(cx + 7.2, cy + 4.0)
+        cr.stroke()
+        cr.restore()
+
+    def _draw_envelope_icon(self, cr, cx, cy, color):
+        """Draw crisp vector envelope icon for Desk inbox candidates."""
+        cr.save()
+        cr.new_path()
+        rounded_rect(cr, cx - 6.8, cy - 4.6, 13.6, 9.2, 1.8)
+        cr.set_source_rgba(*color)
+        cr.fill()
+        cr.new_path()
+        cr.move_to(cx - 5.6, cy - 3.4)
+        cr.line_to(cx, cy + 0.8)
+        cr.line_to(cx + 5.6, cy - 3.4)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+        cr.set_line_width(1.25)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.stroke()
+        cr.restore()
+
     def _draw_collapsed_pill(self, cr, w, h, th):
         x, y = SHADOW_PAD, SHADOW_PAD
         pw, ph = w - SHADOW_PAD * 2, h - SHADOW_PAD * 2
         r = ph / 2.0
+        mid_y = y + ph / 2.0
         self._draw_glass_surface(cr, x, y, pw, ph, r, th["pill_bg_top"], th["pill_bg_bot"], th)
 
         running = sum(1 for s in self.sessions if s.get("status") in ("RUNNING", "BG_WAIT", "ATTENTION"))
@@ -979,70 +1072,67 @@ class GlassIslandWindow(Gtk.Window):
         flashes = self.transitions.active_flashes()
 
         # 1. Clawd icon on left
-        self._draw_clawd_icon(cr, x + 14, y + 11, scale=0.82)
+        self._draw_clawd_icon(cr, x + 13, mid_y - 8.2, scale=0.84)
 
         # 2. Running waveform + count
         run_col = th["accent_orange"] if (running > 0 and flashes.get("running")) else th["text_secondary"]
-        self._draw_waveform(cr, x + 52, y + ph / 2, run_col, animated=(running > 0))
-        self._draw_text(cr, db.format_count_badge(running), x + 66, y + 10.5, "Noto Sans CJK SC Bold 10", th["text_primary"])
+        self._draw_waveform(cr, x + 51, mid_y, run_col, animated=(running > 0))
+        self._draw_text_centered_y(cr, db.format_count_badge(running), x + 64, mid_y, "Noto Sans CJK SC Bold 10.2", th["text_primary"])
 
-        # 3. Unread orange glass capsule (matches Previews/light.png)
-        ux = x + 90
-        uw = 44
+        # 3. Unread frosted amber capsule + tray.fill icon (matches Previews/light.png)
+        ux = x + 84
+        uw = 46
         if unread > 0:
-            flash_boost = 0.25 if flashes.get("unread") else 0.0
-            rounded_rect(cr, ux, y + 6, uw, ph - 12, (ph - 12) / 2.0)
-            cr.set_source_rgba(0.945, 0.420, 0.220, (0.28 if self._is_dark() else 0.22) + flash_boost)
+            flash_boost = 0.20 if flashes.get("unread") else 0.0
+            cr.new_path()
+            rounded_rect(cr, ux, y + 4.5, uw, ph - 9, (ph - 9) / 2.0)
+            cr.set_source_rgba(0.95, 0.56, 0.22, (0.30 if self._is_dark() else 0.28) + flash_boost)
             cr.fill()
-            rounded_rect(cr, ux + 0.5, y + 6.5, uw - 1, ph - 13, (ph - 13) / 2.0)
-            cr.set_source_rgba(0.945, 0.420, 0.220, 0.55)
+            cr.new_path()
+            rounded_rect(cr, ux + 0.6, y + 5.1, uw - 1.2, ph - 10.2, (ph - 10.2) / 2.0)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.30 if self._is_dark() else 0.72)
             cr.set_line_width(1.0)
             cr.stroke()
-            # Orange dot/tray glyph + count
-            cr.arc(ux + 13, y + ph / 2, 4.2, 0, 2 * math.pi)
-            cr.set_source_rgba(*th["accent_orange"])
-            cr.fill()
-            self._draw_text(cr, db.format_count_badge(unread), ux + 22, y + 10.5, "Noto Sans CJK SC Bold 10", th["text_primary"])
+            self._draw_tray_icon(cr, ux + 15.5, mid_y, (0.98, 0.48, 0.06, 1.0))
+            self._draw_text_centered_y(cr, db.format_count_badge(unread), ux + 28, mid_y, "Noto Sans CJK SC Bold 10.2", th["text_primary"])
         else:
-            cr.arc(ux + 14, y + ph / 2, 3.8, 0, 2 * math.pi)
-            cr.set_source_rgba(*th["text_muted"])
-            cr.fill()
-            self._draw_text(cr, "0", ux + 23, y + 10.5, "Noto Sans CJK SC 9.5", th["text_muted"])
+            self._draw_tray_icon(cr, ux + 15.5, mid_y, th["text_muted"])
+            self._draw_text_centered_y(cr, "0", ux + 28, mid_y, "Noto Sans CJK SC 9.8", th["text_muted"])
 
         # 4. Todo checklist icon + count (clickable directly to Todos tab)
-        tx = x + 146
+        tx = x + 144
         cands_cnt = len(self.desk.data.get("items", [])) if self.desk.available else 0
-        self.pill_todo_rect = (tx - 6, y, 102 if cands_cnt > 0 else 56, ph)
-        cr.set_source_rgba(*th["text_secondary"])
-        cr.set_line_width(1.6)
-        cr.arc(tx + 4, y + 15, 2.5, 0, 2 * math.pi)
-        cr.stroke()
-        cr.move_to(tx + 10, y + 15)
-        cr.line_to(tx + 17, y + 15)
-        cr.stroke()
-        cr.arc(tx + 4, y + 25, 2.5, 0, 2 * math.pi)
-        cr.stroke()
-        cr.move_to(tx + 10, y + 25)
-        cr.line_to(tx + 17, y + 25)
-        cr.stroke()
-        self._draw_text(cr, db.format_count_badge(todos_rem), tx + 23, y + 10.5, "Noto Sans CJK SC Bold 10", th["text_primary"])
+        self.pill_todo_rect = (tx - 10, y, 102 if cands_cnt > 0 else 56, ph)
+        self._draw_checklist_icon(cr, tx, mid_y, th["text_secondary"])
+        self._draw_text_centered_y(cr, db.format_count_badge(todos_rem), tx + 13, mid_y, "Noto Sans CJK SC Bold 10.2", th["text_primary"])
 
-        # 4b. Optional blue Desk inbox candidate badge
+        # 4b. Optional blue Desk inbox candidate badge (matches Previews/light.png)
         if cands_cnt > 0:
-            ix = tx + 52
-            rounded_rect(cr, ix, y + 6, 42, ph - 12, (ph - 12) / 2.0)
-            cr.set_source_rgba(*th["accent_blue"][:3], 0.24 if self._is_dark() else 0.18)
-            cr.fill()
-            rounded_rect(cr, ix + 0.5, y + 6.5, 41, ph - 13, (ph - 13) / 2.0)
-            cr.set_source_rgba(*th["accent_blue"][:3], 0.55)
+            div_x = tx + 38
+            cr.new_path()
+            cr.move_to(div_x, y + 10)
+            cr.line_to(div_x, y + ph - 10)
+            cr.set_source_rgba(*th["divider"])
             cr.set_line_width(1.0)
             cr.stroke()
-            self._draw_text(cr, f"✉ {db.format_count_badge(cands_cnt)}", ix, y + 11, "Noto Sans CJK SC Bold 9", th["accent_blue"], max_w=42, align="center")
+
+            ix = div_x + 7
+            cr.new_path()
+            rounded_rect(cr, ix, y + 4.5, 44, ph - 9, (ph - 9) / 2.0)
+            cr.set_source_rgba(*th["accent_blue"][:3], 0.28 if self._is_dark() else 0.24)
+            cr.fill()
+            cr.new_path()
+            rounded_rect(cr, ix + 0.6, y + 5.1, 42.8, ph - 10.2, (ph - 10.2) / 2.0)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.26 if self._is_dark() else 0.70)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            self._draw_envelope_icon(cr, ix + 15, mid_y, th["accent_blue"])
+            self._draw_text_centered_y(cr, db.format_count_badge(cands_cnt), ix + 27, mid_y, "Noto Sans CJK SC Bold 10", th["text_primary"])
 
         # 5. Optional Pomodoro clock pill
         if self._pomo_active():
             rem = max(0, int(self.pomo_end_ts - time.time()))
-            self._draw_text(cr, f"{rem // 60:02d}:{rem % 60:02d}", x + pw - 52, y + 11, "Noto Mono Bold 9.2", th["accent_orange"])
+            self._draw_text_centered_y(cr, f"{rem // 60:02d}:{rem % 60:02d}", x + pw - 50, mid_y, "Noto Mono Bold 9.2", th["accent_orange"])
 
     def on_draw(self, widget, cr):
         cr.set_antialias(cairo.ANTIALIAS_BEST)
