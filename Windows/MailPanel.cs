@@ -13,15 +13,19 @@ namespace ClawdIsland
     {
         string MailSourceLabel(bool team)
         {
-            var source=team?teamMail:mail;
-            return (team?"团队 ":"本机 ")+(source==null?"–":Number(source.Unread.Count));
+            if (team)
+            {
+                bool ready=teamMail!=null || (teamMailboxes!=null && teamMailboxes.Count>0);
+                return "团队 "+(ready?Number(TeamTotalUnread):"–");
+            }
+            return "本机 "+(mail==null?"–":Number(mail.Unread.Count));
         }
 
         FrameworkElement MailBadge()
         {
             var p=palette;
             bool active=MailUnread>0;
-            bool ready=mail!=null || teamMail!=null;
+            bool ready=mail!=null || teamMail!=null || (teamMailboxes!=null && teamMailboxes.Count>0);
             var color=ready ? p.Green : p.Muted;
             var contents=Row(Art.Icon("mail",color,17,2.2),Space(5),
                 Text(ready?Number(MailUnread):"–",14,color,true));
@@ -92,6 +96,31 @@ namespace ClawdIsland
             return row;
         }
 
+        FrameworkElement TeamMailboxBar()
+        {
+            if (!teamSelected || teamMailboxes==null || teamMailboxes.Count<=1) return null;
+            var p=palette;
+            var items=Row();
+            var active=SelectedTeamMailbox;
+            foreach (var box in teamMailboxes)
+            {
+                var current=box;
+                bool selected=active!=null && current.StoreId==active.StoreId;
+                string name=String.IsNullOrEmpty(current.Alias) ? MailLabel(current.Identity,"团队") : current.Alias;
+                string caption=name+(current.Observe?" (观察)":"")+" "+Number(current.UnreadCount);
+                var label=Text(caption,11.5,selected?p.Green:p.Secondary,selected);
+                label.Margin=new Thickness(7,3,7,3);
+                var btn=ButtonFor(label,"切换到团队邮箱 · "+name+" ("+current.Identity+")",
+                    ()=>SelectTeamMailbox(current.StoreId),selected?p.GreenTint:Brushes.Transparent,8);
+                AutomationProperties.SetAutomationId(btn,"team-box-"+current.StoreId);
+                items.Children.Add(btn);
+            }
+            var bar=Box(items,p.GreyTint,10);
+            bar.Padding=new Thickness(2);
+            bar.Margin=new Thickness(0,0,0,6);
+            return bar;
+        }
+
         FrameworkElement MailFilters()
         {
             var p=palette;
@@ -108,7 +137,13 @@ namespace ClawdIsland
                     mailView=mode; mailLimit=MailPage; scroll=null; Render(false);
                 },selected?p.GreenTint:Brushes.Transparent,10));
             }
-            return Columns(tabs,null,MailRefresh());
+            bool hasDraft=mailDrafts!=null && mailDrafts.HasDraftFor(CurrentStoreId(),CurrentIdentity(),"new");
+            var composeText=Text(hasDraft?"写信*":"写信",12,p.Green,true);
+            composeText.Margin=new Thickness(7,4,7,4);
+            var composeBtn=ButtonFor(composeText,hasDraft?"继续未发送的新邮件草稿":"撰写新邮件",BeginCompose,p.GreenTint,9);
+            AutomationProperties.SetAutomationId(composeBtn,"mail-compose");
+            var right=Row(composeBtn,Space(4),MailRefresh());
+            return Columns(tabs,null,right);
         }
 
         Button MailRefresh()
@@ -210,7 +245,15 @@ namespace ClawdIsland
             var title=Text(subject,13,p.Ink,true);
             title.ToolTip=subject;
             title.Margin=new Thickness(6,0,4,0);
-            return Columns(ButtonFor(back,"返回邮件列表  Esc",BackToMail),title,MailRefresh());
+            var replyTarget=(conversation!=null && conversation.Count>0) ? conversation[conversation.Count-1] : mailSelection;
+            string replyStore=String.IsNullOrEmpty(replyTarget.StoreId) ? CurrentStoreId() : replyTarget.StoreId;
+            bool hasDraft=mailDrafts!=null && mailDrafts.HasDraftFor(replyStore,CurrentIdentity(),replyTarget.ThreadId);
+            var replyLabel=Text(hasDraft?"回复*":"回复",12,p.Green,true);
+            replyLabel.Margin=new Thickness(7,4,7,4);
+            var replyBtn=ButtonFor(replyLabel,hasDraft?"继续原线程回复草稿":"在原线程回复",()=>BeginReply(replyTarget),p.GreenTint,9);
+            AutomationProperties.SetAutomationId(replyBtn,"mail-reply");
+            var right=Row(replyBtn,Space(4),MailRefresh());
+            return Columns(ButtonFor(back,"返回邮件列表  Esc",BackToMail),title,right);
         }
 
         FrameworkElement Letter(MailItem item)
@@ -264,13 +307,144 @@ namespace ClawdIsland
             }
         }
 
+        FrameworkElement ComposeField(string label,string value,Action<string> onChange,bool multiline,bool readOnly,string placeholder,string automationId)
+        {
+            var p=palette;
+            var stack=new StackPanel { Margin=new Thickness(0,0,0,7) };
+            var caption=Text(label,11.5,p.Secondary,true);
+            caption.Margin=new Thickness(2,0,0,3);
+            stack.Children.Add(caption);
+            var input=new TextBox {
+                Text=value ?? "",
+                IsReadOnly=readOnly,
+                AcceptsReturn=multiline,
+                TextWrapping=multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                MinHeight=multiline ? 96 : 28,
+                MaxHeight=multiline ? 180 : 32,
+                VerticalScrollBarVisibility=multiline ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                Background=Brushes.Transparent,
+                Foreground=readOnly ? p.Secondary : p.Ink,
+                CaretBrush=p.Green,
+                BorderThickness=new Thickness(0),
+                Padding=new Thickness(8,6,8,6),
+                FontSize=13,
+                FontFamily=Art.Typeface
+            };
+            AutomationProperties.SetName(input,label);
+            AutomationProperties.SetAutomationId(input,automationId);
+            var overlay=new Grid();
+            var hint=Text(placeholder,12,p.Muted);
+            hint.Margin=new Thickness(10,multiline?7:0,8,0);
+            hint.VerticalAlignment=multiline ? VerticalAlignment.Top : VerticalAlignment.Center;
+            hint.Visibility=String.IsNullOrEmpty(value) ? Visibility.Visible : Visibility.Collapsed;
+            hint.IsHitTestVisible=false;
+            overlay.Children.Add(hint);
+            overlay.Children.Add(input);
+            input.TextChanged+=delegate {
+                hint.Visibility=String.IsNullOrEmpty(input.Text) ? Visibility.Visible : Visibility.Collapsed;
+                if (!readOnly && onChange!=null)
+                {
+                    onChange(input.Text);
+                    SaveCurrentDraft();
+                }
+            };
+            var box=Box(overlay,readOnly?p.GreyTint:p.Field,10);
+            box.BorderBrush=p.Line;
+            box.BorderThickness=new Thickness(1);
+            stack.Children.Add(box);
+            return stack;
+        }
+
+        FrameworkElement ComposeHeader()
+        {
+            var p=palette;
+            bool isReply=!String.IsNullOrEmpty(composeReplyTo);
+            var back=Row(Art.Icon("back",p.Green,14,2.6),Space(2),Text("暂存返回",12.5,p.Green,true));
+            back.Margin=new Thickness(2,5,8,5);
+            string scope=composeIsTeam ?
+                "团队 · "+(String.IsNullOrEmpty(composeAlias)?composeStoreId:composeAlias)+" ("+composeIdentity+")" :
+                "本机 · "+composeIdentity;
+            var title=Text((isReply?"原线程回复":"撰写新邮件")+" · "+scope,12.5,p.Ink,true);
+            title.Margin=new Thickness(6,0,4,0);
+            title.ToolTip=title.Text;
+            return Columns(ButtonFor(back,"保存草稿并返回  Esc",delegate { CloseCompose(false); Render(false); }),title,null);
+        }
+
+        void ComposeRows(StackPanel rows)
+        {
+            var p=palette;
+            bool isReply=!String.IsNullOrEmpty(composeReplyTo);
+            bool blocked=composeObserve || (composeIsTeam && String.IsNullOrEmpty(composeIdentity));
+            if (blocked)
+            {
+                var warn=Text("观察模式只读，禁止发信",12.5,p.Amber,true);
+                warn.Margin=new Thickness(10,7,10,7);
+                warn.TextWrapping=TextWrapping.Wrap;
+                var banner=Box(warn,p.OrangeTint,10);
+                banner.BorderBrush=p.Amber;
+                banner.BorderThickness=new Thickness(1);
+                banner.Margin=new Thickness(0,0,0,8);
+                AutomationProperties.SetAutomationId(banner,"mail-observe-banner");
+                rows.Children.Add(banner);
+            }
+            if (isReply)
+            {
+                var lockInfo=Text("锁定线程："+composeThreadKey+"  ·  回复："+composeReplyTo,11.5,p.Secondary);
+                lockInfo.Margin=new Thickness(8,6,8,6);
+                lockInfo.ToolTip=lockInfo.Text;
+                var lockCard=Box(lockInfo,p.GreyTint,9);
+                lockCard.Margin=new Thickness(0,0,0,7);
+                rows.Children.Add(lockCard);
+            }
+            rows.Children.Add(ComposeField("收件人",composeTo,v=>composeTo=v,false,isReply,
+                composeIsTeam?"例如 cc@owner, human@owner":"例如 cc, codex, agy","mail-compose-to"));
+            rows.Children.Add(ComposeField("主题",composeSubject,v=>composeSubject=v,false,isReply,
+                "输入邮件主题","mail-compose-subject"));
+            rows.Children.Add(ComposeField("正文",composeBody,v=>composeBody=v,true,false,
+                "输入邮件内容（草稿按邮箱/身份/线程隔离自动保存）","mail-compose-body"));
+
+            // Optional type & expects_reply controls
+            var kindText=Text("类型: "+composeKind,11.5,p.Secondary,true);
+            kindText.Margin=new Thickness(8,4,8,4);
+            var kindBtn=ButtonFor(kindText,"切换邮件类型",delegate {
+                composeKind=composeKind=="note"?"request":composeKind=="request"?"decision":composeKind=="decision"?"review":"note";
+                SaveCurrentDraft();
+                Render(false);
+            },p.GreyTint,8);
+            var replyCheck=new CheckBox {
+                Content="期待回复",
+                Foreground=p.Secondary,
+                FontSize=11.5,
+                IsChecked=composeExpectsReply,
+                VerticalAlignment=VerticalAlignment.Center,
+                VerticalContentAlignment=VerticalAlignment.Center
+            };
+            replyCheck.Click+=delegate { composeExpectsReply=replyCheck.IsChecked==true; SaveCurrentDraft(); };
+
+            var discardText=Text("清空草稿",12,p.Secondary);
+            discardText.Margin=new Thickness(8,5,8,5);
+            var discardBtn=ButtonFor(discardText,"清空当前草稿并关闭",delegate { CloseCompose(true); Render(false); });
+
+            var sendLabel=Row(Art.Icon("plane",Brushes.White,14,2.2),Space(5),Text(mailSending?"发送中…":"发送",12.5,Brushes.White,true));
+            sendLabel.Margin=new Thickness(12,6,12,6);
+            var sendBtn=ButtonFor(sendLabel,blocked?"观察模式只读，禁止发信":"通过本机工作台发送邮件",SendMailAsync,p.Green,14,p.Green);
+            sendBtn.IsEnabled=!blocked && !mailSending;
+            sendBtn.Opacity=sendBtn.IsEnabled ? 1.0 : 0.45;
+            AutomationProperties.SetAutomationId(sendBtn,"mail-send");
+
+            var actions=Columns(Row(kindBtn,Space(8),replyCheck),null,Row(discardBtn,Space(6),sendBtn));
+            actions.Margin=new Thickness(0,4,0,4);
+            rows.Children.Add(actions);
+        }
+
         Button MailSourceButton(bool team)
         {
             var p=palette;
             bool selected=teamSelected==team;
             var label=Text(MailSourceLabel(team),12.5,selected?p.Green:p.Secondary,true);
             label.Margin=new Thickness(8,4,8,4);
-            string hint=team?"团队邮箱 · 只读":"本机邮箱 · human";
+            string hint=team?"团队邮箱 · 只读预览":"本机邮箱 · human";
             var button=ButtonFor(label,hint,()=>SelectMailbox(team),selected?p.Selection:Brushes.Transparent,10);
             AutomationProperties.SetName(button,(selected?"当前，":"")+label.Text+"，"+hint);
             AutomationProperties.SetAutomationId(button,team?"mail-team":"mail-local");
@@ -295,21 +469,26 @@ namespace ClawdIsland
                 status.Margin=new Thickness(6,0,3,0);
                 source=status;
             }
+            var web=Row(Text("邮件工作台",12.5,p.Green,true),Space(5),Art.Icon("go",p.Green,14,2.2));
+            web.Margin=new Thickness(8,5,8,5);
+            string webHint=teamSelected ? "在浏览器打开该团队邮箱对应的 Agent Mail 工作台" : "在浏览器打开本机 Agent Mail";
+            var webBtn=ButtonFor(web,webHint,OpenMailWeb);
+            AutomationProperties.SetAutomationId(webBtn,"mail-workbench");
             FrameworkElement footer;
             if (teamSelected)
             {
                 string status=teamBusy || !teamChecked?"同步中":teamStatus;
-                var note=Text("只读 · "+status,12,teamOffline?p.Amber:p.Secondary);
+                var note=Text("只读 · "+status,11.5,teamOffline?p.Amber:p.Secondary);
                 note.Margin=new Thickness(6,0,4,0);
                 note.TextAlignment=TextAlignment.Right;
-                note.ToolTip="团队邮箱 · "+status+"，预览不会标记已读";
-                footer=Columns(source,note,SizeTool());
+                string idInfo=CurrentIdentity();
+                note.ToolTip="团队邮箱"+(String.IsNullOrEmpty(idInfo)?"":" ("+idInfo+")")+" · "+status+"，预览不会标记已读";
+                var actions=Row(webBtn,Space(2),SizeTool());
+                footer=Columns(source,note,actions);
             }
             else
             {
-                var web=Row(Text("邮件工作台",12.5,p.Green,true),Space(5),Art.Icon("go",p.Green,14,2.2));
-                web.Margin=new Thickness(9,6,9,6);
-                var actions=Row(ButtonFor(web,"在浏览器打开本机 Agent Mail",OpenMailWeb),Space(4),SizeTool());
+                var actions=Row(webBtn,Space(4),SizeTool());
                 source.ToolTip="本机内部邮箱 · human，预览不会标记已读";
                 footer=Columns(source,null,actions);
             }
@@ -321,10 +500,17 @@ namespace ClawdIsland
         {
             teamBusyShown=teamSelected && teamBusy;
             var p=palette;
-            var top=mailSelection==null ? MailFilters() : ThreadHeader();
-            top.Margin=new Thickness(0,0,0,8);
+            var topStack=new StackPanel { Margin=new Thickness(0,0,0,8) };
+            if (!mailComposing)
+            {
+                var switcher=TeamMailboxBar();
+                if (switcher!=null) topStack.Children.Add(switcher);
+            }
+            topStack.Children.Add(mailComposing ? ComposeHeader() : mailSelection==null ? MailFilters() : ThreadHeader());
             var rows=new StackPanel();
-            if (mailSelection==null) MailRows(rows); else ThreadRows(rows);
+            if (mailComposing) ComposeRows(rows);
+            else if (mailSelection==null) MailRows(rows);
+            else ThreadRows(rows);
             if (rows.Children.Count>0) ((FrameworkElement)rows.Children[rows.Children.Count-1]).Margin=new Thickness(0);
             scroll=new ScrollViewer {
                 Content=rows,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
@@ -333,7 +519,7 @@ namespace ClawdIsland
                 PanningMode=PanningMode.VerticalOnly
             };
             var line=new Border {Height=1,Background=p.Line,Margin=new Thickness(0,11,0,8)};
-            return StretchRows(scroll,top,scroll,line,MailFooter());
+            return StretchRows(scroll,topStack,scroll,line,MailFooter());
         }
     }
 }

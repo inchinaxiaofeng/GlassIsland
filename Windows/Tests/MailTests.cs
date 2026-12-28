@@ -103,6 +103,47 @@ internal static class MailTests
         Rejected(()=>store.Read(),"External mailbox");
         Write(".agent_mail.json","{\"store_id\":\"new-id\"}");
         Rejected(()=>store.Read(),"Replaced mailbox");
-        Console.WriteLine("Passed Agent Mail local history, read-only, cursor and scope checks.");
+        CheckDraftStore();
+        Console.WriteLine("Passed Agent Mail local history, read-only, cursor, draft store and scope checks.");
+    }
+
+    static void CheckDraftStore()
+    {
+        string draftFile=Path.Combine(Root,"drafts","island-drafts.json");
+        var drafts=new MailDraftStore(draftFile);
+        Check(!drafts.HasUnsavedDrafts && drafts.Count==0,"Fresh draft store is empty");
+
+        // Isolated by (store_id, identity, thread_key)
+        drafts.Set(new MailDraft { StoreId="store-a", Identity="human@a", ThreadKey="new", To="cc@a", Subject="S1", Body="Body A" });
+        drafts.Set(new MailDraft { StoreId="store-a", Identity="human@a", ThreadKey="T1", ReplyTo="M1", To="cc@a", Subject="Re: S1", Body="Reply A" });
+        drafts.Set(new MailDraft { StoreId="store-b", Identity="human@b", ThreadKey="T1", ReplyTo="M1", To="cc@b", Subject="Re: S2", Body="Reply B" });
+        Check(drafts.HasUnsavedDrafts && drafts.Count==3,"Three isolated drafts saved");
+        Check(drafts.HasDraftFor("store-a","human@a","new"),"Has new draft");
+        Check(drafts.HasDraftFor("store-a","human@a","T1"),"Has thread draft in store-a");
+        Check(drafts.HasDraftFor("store-b","human@b","T1"),"Has thread draft in store-b");
+        Check(!drafts.HasDraftFor("store-a","other@a","T1"),"Different identity is isolated");
+
+        // Reload from disk preserves all drafts
+        var reloaded=new MailDraftStore(draftFile);
+        Check(reloaded.Count==3 && reloaded.Get("store-a","human@a","T1").Body=="Reply A" &&
+              reloaded.Get("store-b","human@b","T1").Body=="Reply B","Drafts survive reload");
+
+        // Clearing one key preserves others
+        reloaded.Remove("store-a","human@a","T1");
+        Check(!reloaded.HasDraftFor("store-a","human@a","T1") &&
+              reloaded.HasDraftFor("store-a","human@a","new") &&
+              reloaded.HasDraftFor("store-b","human@b","T1"),"Remove clears only target key");
+
+        // Corrupt JSON is ignored safely
+        string corruptFile=Path.Combine(Root,"drafts","corrupt.json");
+        File.WriteAllText(corruptFile,"{not valid json",new UTF8Encoding(false));
+        var corrupt=new MailDraftStore(corruptFile);
+        Check(!corrupt.HasUnsavedDrafts && corrupt.Count==0,"Corrupt draft JSON ignored safely");
+
+        // Oversize JSON (>256KB) is ignored safely
+        string bigFile=Path.Combine(Root,"drafts","oversize.json");
+        File.WriteAllText(bigFile,"{\"version\":1,\"drafts\":[{\"Body\":\""+new string('x',MailDraftStore.MaxDraftBytes+100)+"\"}]}",new UTF8Encoding(false));
+        var big=new MailDraftStore(bigFile);
+        Check(!big.HasUnsavedDrafts && big.Count==0,"Oversize draft JSON ignored safely");
     }
 }

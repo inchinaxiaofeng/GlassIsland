@@ -347,6 +347,18 @@ namespace ClawdIsland
             teamEnabled=teamChecked=true;
             teamStatus="刚刚同步";
             if (MailUnread!=3 || CurrentMail!=mail) throw new Exception("Wrong combined unread count or local mailbox");
+            // Verify strict (store_id, msg_id) deduplication across multiple mailboxes
+            var dupBoxes=new List<TeamMailboxInfo> {
+                new TeamMailboxInfo { StoreId="s1", Snapshot=new MailSnapshot { Unread={"M1","M2"} } },
+                new TeamMailboxInfo { StoreId="s1", Snapshot=new MailSnapshot { Unread={"M1"} } },
+                new TeamMailboxInfo { StoreId="s2", Snapshot=new MailSnapshot { Unread={"M1"} } }
+            };
+            if (DeduplicatedUnreadCount(new MailSnapshot { Unread={"M1"} },"local",dupBoxes,null)!=4)
+                throw new Exception("Unread deduplication by (store_id, msg_id) failed");
+            // Verify tray tooltip length and unread reflection
+            var tipOnline=FormatTrayTooltip();
+            if (tipOnline.Length>63 || !tipOnline.Contains("3 封未读"))
+                throw new Exception("Tray tooltip missing unread count or exceeds 63 chars: "+tipOnline);
             foreach (var mode in new[] {"light","dark"})
             {
                 palette=new Palette(mode=="dark");
@@ -394,9 +406,29 @@ namespace ClawdIsland
             teamBusy=true;
             if (MailRefresh().IsEnabled) throw new Exception("Duplicate refresh allowed while syncing");
             Capture(dir,"team-syncing");
+            // Verify observe-mode compose disables Send and shows read-only banner
+            teamBusy=false;
+            mailDrafts=new MailDraftStore(Path.Combine(dir,"preview-drafts.json"));
+            mailComposing=true;
+            composeIsTeam=true;
+            composeObserve=true;
+            composeAlias="obs-team";
+            composeIdentity="human@obs";
+            composeStoreId="obs-store";
+            composeThreadKey="new";
+            composeReplyTo="";
+            var obsFrame=PreviewFrame();
+            var obsLabels=VisualChildren(obsFrame).OfType<TextBlock>().Select(t=>t.Text).ToList();
+            var obsSend=VisualChildren(obsFrame).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="mail-send");
+            if (!obsLabels.Contains("观察模式只读，禁止发信") || obsSend.IsEnabled)
+                throw new Exception("Observe mode must show read-only banner and disable Send");
+            mailComposing=false;
+            editing=false;
+            composeObserve=false;
+            mailDrafts=null;
             teamEnabled=teamSelected=teamChecked=teamBusy=teamOffline=false;
             localEnabled=true;
-            Console.WriteLine("Passed mailbox switching, filtered counts, read-only team threads and offline previews.");
+            Console.WriteLine("Passed mailbox switching, filtered counts, read-only team threads, workbench entry, observe guard and offline previews.");
         }
 
         void VerifyTeamRows(MailView mode,params MailItem[] expected)
@@ -412,7 +444,7 @@ namespace ClawdIsland
         void VerifyMailSource(FrameworkElement frame,bool team)
         {
             var labels=VisualChildren(frame).OfType<TextBlock>().Select(t=>t.Text).ToList();
-            if (!labels.Contains("本机 2") || !labels.Contains("团队 1") || labels.Contains("邮件工作台")==team ||
+            if (!labels.Contains("本机 2") || !labels.Contains("团队 1") || !labels.Contains("邮件工作台") ||
                 (team && !labels.Contains("只读 · "+teamStatus)) ||
                 (mailSelection==null && !labels.Contains(team?"未读 1":"未读 2")))
                 throw new Exception("Wrong mailbox controls, unread counts or sync status");

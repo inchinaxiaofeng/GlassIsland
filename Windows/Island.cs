@@ -69,6 +69,7 @@ namespace ClawdIsland
                 Render(false);
             };
             Loaded += delegate { ConfigureMail(); CreateTray(); beat.Start(); Tick(); };
+            Closing += HandleClosing;
             Closed += delegate {
                 closed=true;
                 beat.Stop(); messageTimeout.Stop();
@@ -231,12 +232,26 @@ namespace ClawdIsland
             Render(true);
         }
 
+        void HandleClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            SaveCurrentDraft();
+            if (mailDrafts!=null && mailDrafts.HasUnsavedDrafts)
+            {
+                if (MessageBox.Show(this,"还有未发送的邮件草稿（已自动保存）。确定要关闭灵动岛吗？",
+                    "Clawd Island",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                {
+                    e.Cancel=true;
+                }
+            }
+        }
+
         void HandleKey(object sender,KeyEventArgs e)
         {
             if (!expanded) return;
             if (e.Key==Key.Escape)
             {
-                if (mailSelection!=null) BackToMail();
+                if (mailComposing) { CloseCompose(false); Render(false); }
+                else if (mailSelection!=null) BackToMail();
                 else if (originalItem!=null) BackToInbox();
                 else if (editing) { editing=false; Render(false); }
                 else Collapse();
@@ -432,14 +447,46 @@ namespace ClawdIsland
                 inner.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,
                     TimeSpan.FromMilliseconds(155)){ BeginTime=TimeSpan.FromMilliseconds(expanded ? 80 : 0) });
             }
-            if (tray!=null)
+            UpdateTrayTooltip();
+        }
+
+        internal string FormatTrayTooltip()
+        {
+            string tip;
+            if (!online)
             {
-                var tip=online ? "Clawd Island · "+Number(state.Sessions.Count(Active))+" 运行中  "+
-                    Number(state.Sessions.Count(s=>s.Unread))+" 未读  "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
-                    (state.Inbox.Count>0?"  "+Number(state.Inbox.Count)+" 待确认":"") : "Clawd Island · 未连接";
-                if (mailEnabled) tip+="  "+(mail==null && teamMail==null?"–":Number(MailUnread))+" 邮件";
-                tray.Text=tip.Length>63 ? tip.Substring(0,63) : tip;
+                if (mailEnabled)
+                    tip=MailUnread>0 ? "Clawd Island · "+Number(MailUnread)+" 封未读" : "Clawd Island";
+                else
+                    tip="Clawd Island · 未连接";
             }
+            else
+            {
+                tip="Clawd Island · "+Number(state.Sessions.Count(Active))+" 运行中  "+
+                    Number(state.Sessions.Count(s=>s.Unread))+" 未读  "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
+                    (state.Inbox.Count>0?"  "+Number(state.Inbox.Count)+" 待确认":"");
+                if (mailEnabled)
+                {
+                    bool ready=mail!=null || teamMail!=null || (teamMailboxes!=null && teamMailboxes.Count>0);
+                    if (ready && MailUnread>0)
+                    {
+                        string suffix="  "+Number(MailUnread)+" 封未读";
+                        if (tip.Length+suffix.Length<=63) tip+=suffix;
+                        else tip="Clawd Island · "+Number(MailUnread)+" 封未读";
+                    }
+                    else if (!ready)
+                    {
+                        string suffix="  – 邮件";
+                        if (tip.Length+suffix.Length<=63) tip+=suffix;
+                    }
+                }
+            }
+            return tip.Length>63 ? tip.Substring(0,63) : tip;
+        }
+
+        void UpdateTrayTooltip()
+        {
+            if (tray!=null) tray.Text=FormatTrayTooltip();
         }
     }
 }

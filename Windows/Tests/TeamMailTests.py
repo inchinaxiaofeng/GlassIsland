@@ -1,6 +1,8 @@
 """Offline tests. Run with python -I -B -S Tests/TeamMailTests.py."""
+import json
 import re
 import sys
+import tempfile
 from contextlib import contextmanager
 import unittest
 from pathlib import Path
@@ -11,8 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import TeamMail
 
 ME, OTHER, PEER = 'cc@owner', 'codex@owner', 'cc@peer'
+HUMAN = 'human@owner'
 TEAM = SimpleNamespace(DIRECTORY='amail:directory:v1',
-                       address=lambda s: s in {ME, OTHER, PEER, 'off@owner', 'human@owner'})
+                       address=lambda s: s in {ME, OTHER, PEER, 'off@owner', HUMAN})
 
 
 def mid(n):
@@ -56,10 +59,10 @@ class Compatibility(unittest.TestCase):
 
 class MailRows(unittest.TestCase):
     def setUp(self):
-        self.inbox = SimpleNamespace(local={ME, OTHER, 'human@owner'}, messages={})
+        self.inbox = SimpleNamespace(local={ME, OTHER, HUMAN}, messages={}, groups={'#design': [ME]})
         self.identities = {ME, OTHER, 'off@owner'}
-        cursors = {ME: ({mid(2)}, {mid(3)}), OTHER: (set(), set())}
-        cursor = patch.object(TeamMail, 'cursor', side_effect=lambda _, who: cursors[who])
+        self.cursors = {ME: ({mid(2)}, {mid(3)}), OTHER: (set(), set()), HUMAN: (set(), set())}
+        cursor = patch.object(TeamMail, 'cursor', side_effect=lambda _, who: self.cursors[who])
         cursor.start()
         self.addCleanup(cursor.stop)
 
@@ -71,38 +74,161 @@ class MailRows(unittest.TestCase):
         vars(m).update(changes)
         self.inbox.messages[m.id] = (m, None)
 
-    def rows(self, selected=''):
-        return TeamMail.rows(self.inbox, self.identities, TEAM, selected)
+    def rows(self, selected='', identities=None, observe=False):
+        return TeamMail.rows(self.inbox, identities or self.identities, TEAM, selected,
+                             store_id='store-1', alias='alpha', identity_me=ME, observe=observe)
 
-    def test_only_active_direct_mail_and_own_replies(self):
-        self.add(1, target=OTHER)
-        self.add(2)
-        self.add(3)
-        self.add(4, ME, PEER, root=2)
-        self.add(5, target='human@owner')
-        self.add(6, target='off@owner')
-        self.add(7, target='agents@all')
-        self.add(8, refs=[TEAM.DIRECTORY])
-        self.add(9, cc=[OTHER])
-        self.add(10, to=[ME, OTHER])
-        self.add(11, ME, 'all@all')
-        self.add(12, target='#design')
-        self.add(13, target='all@owner')
+    def test_visibility_direct_cc_group_broadcasts_and_dedup(self):
+        self.add(1, target=OTHER)                       # direct to OTHER -> incoming, unread
+        self.add(2)                                     # direct to ME, read in cursor -> incoming, read
+        self.add(3)                                     # direct to ME, archived in cursor -> excluded
+        self.add(4, ME, PEER, root=2)                   # outgoing from ME -> not incoming, not unread
+        self.add(5, target=HUMAN)                       # direct to HUMAN (not in identities) -> excluded
+        self.add(6, target='off@owner')                 # off@owner not in inbox.local -> excluded
+        self.add(7, target='agents@all')                # agents broadcast -> visible to ME/OTHER, unread (counted once!)
+        self.add(8, refs=[TEAM.DIRECTORY], body='{"groups":{"#ops":["cc@owner"]}}')  # directory metadata -> excluded
+        self.add(9, target=PEER, cc=[OTHER, ME])        # CC to both OTHER & ME -> incoming, unread (counted once!)
+        self.add(10, to=[ME, OTHER], cc=[ME])           # multi-recipient + CC duplicate -> incoming, unread (counted once!)
+        self.add(11, ME, 'all@all')                     # broadcast from ME -> incoming for OTHER, unread (counted once!)
+        self.add(12, target='#design')                  # group from inbox.groups -> incoming for ME, unread
+        self.add(13, target='all@owner')                # owner broadcast -> incoming, unread
+        self.add(14, target='#ops')                     # group from DIRECTORY JSON body -> incoming for ME, unread
+        self.add(15, target='human@all')                # human broadcast -> NOT visible to agents (ME/OTHER)
+        self.add(16, target='#unknown')                 # group without ME/OTHER -> excluded
+
         rows = self.rows()
-        self.assertEqual([(r['Id'], r['Incoming'], r['Unread']) for r in rows],
-                         [(mid(4), False, False), (mid(2), True, False), (mid(1), True, True)])
+        by_id = {r['Id']: (r['Incoming'], r['Unread']) for r in rows}
+        expected_ids = {mid(1), mid(2), mid(4), mid(7), mid(9), mid(10), mid(11), mid(12), mid(13), mid(14)}
+        self.assertEqual(set(by_id.keys()), expected_ids)
+        # No duplicate IDs
+        self.assertEqual(len(rows), len(expected_ids))
+        self.assertEqual(by_id[mid(1)], (True, True))
+        self.assertEqual(by_id[mid(2)], (True, False))
+        self.assertEqual(by_id[mid(4)], (False, False))
+        self.assertEqual(by_id[mid(7)], (True, True))
+        self.assertEqual(by_id[mid(9)], (True, True))
+        self.assertEqual(by_id[mid(10)], (True, True))
+        self.assertEqual(by_id[mid(11)], (True, True))
+        self.assertEqual(by_id[mid(12)], (True, True))
+        self.assertEqual(by_id[mid(13)], (True, True))
+        self.assertEqual(by_id[mid(14)], (True, True))
         self.assertTrue(all('Body' not in r for r in rows))
+
+    def test_human_broadcast_visible_to_human_identity(self):
+        self.add(20, target='human@all')
+        self.add(21, target='agents@all')
+        self.add(22, target='all@all')
+        rows = self.rows(identities={HUMAN})
+        self.assertEqual([r['Id'] for r in rows], [mid(22), mid(20)])
+        self.assertTrue(all(r['Incoming'] and r['Unread'] for r in rows))
+
+    def test_read_ack_archive_drops_unread_immediately(self):
+        self.add(30, target=ME, cc=[ME])
+        self.add(31, target='all@owner')
+        rows_before = self.rows(identities={ME})
+        self.assertEqual(sum(1 for r in rows_before if r['Unread']), 2)
+        # Mark 30 read and 31 archived
+        self.cursors[ME] = ({mid(30)}, {mid(31)})
+        rows_after = self.rows(identities={ME})
+        self.assertEqual([r['Id'] for r in rows_after], [mid(30)])
+        self.assertEqual(sum(1 for r in rows_after if r['Unread']), 0)
 
     def test_thread_filters_each_message_and_checks_selected_id(self):
         self.add(4, ME, PEER, root=1)
         self.add(1)
-        self.add(5, target='human@owner', root=1)
+        self.add(5, target=HUMAN, root=1)
         self.add(6)
         self.assertEqual([(r['Id'], r['Body']) for r in self.rows(mid(4))],
                          [(mid(1), 'Body 1'), (mid(4), 'Body 4')])
         for key in (mid(5), mid(7)):
             with self.assertRaises(ValueError):
                 self.rows(key)
+
+    def test_observe_mode_without_cursors_dir_is_read_only(self):
+        self.inbox.local = set()
+        self.inbox.cursors_dir = Path('/nonexistent-cursors-dir')
+        self.add(40, target=ME)
+        rows = self.rows(identities={ME}, observe=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['Id'], mid(40))
+        self.assertTrue(rows[0]['Incoming'] and rows[0]['Unread'])
+
+
+class MultiMailboxAggregation(unittest.TestCase):
+    def _make_inbox(self, messages, local_ids, cursors_map):
+        inbox = SimpleNamespace(local=set(local_ids), messages=messages, groups={})
+        inbox._cursors = cursors_map
+        return inbox
+
+    def test_discover_and_aggregate_multiple_mailboxes_with_dedup_and_observe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mb_file = Path(tmp) / 'mailboxes.json'
+            mb_file.write_text(json.dumps({
+                'mailboxes': [
+                    {'alias': 'team-a', 'enabled': True, 'me': ME},
+                    {'alias': 'team-b', 'enabled': True, 'me': HUMAN, 'observe': True},
+                    {'alias': 'team-disabled', 'enabled': False, 'me': ME},
+                    {'alias': 'team-joining', 'enabled': True, 'joining': True, 'me': ME},
+                ]
+            }), encoding='utf-8')
+
+            aliases = TeamMail.discover_enabled_aliases(mb_file)
+            self.assertEqual(aliases, ['team-a', 'team-b'])
+
+            # Same message ID mid(1) in BOTH store-a and store-b should count as 2 (distinct store_id)
+            m_a1 = SimpleNamespace(id=mid(1), thread_id=mid(1), reply_to=None, from_agent=PEER,
+                                   to=[ME], cc=[ME], refs=[], subject='A1', type='note',
+                                   body='Body A1', created_at='2026-01-01T00:00:00Z')
+            m_b1 = SimpleNamespace(id=mid(1), thread_id=mid(1), reply_to=None, from_agent=PEER,
+                                   to=[HUMAN], cc=[], refs=[], subject='B1', type='note',
+                                   body='Body B1', created_at='2026-01-01T00:01:00Z')
+            m_b2 = SimpleNamespace(id=mid(2), thread_id=mid(2), reply_to=None, from_agent=PEER,
+                                   to=['all@all'], cc=[], refs=[], subject='B2', type='note',
+                                   body='Body B2', created_at='2026-01-01T00:02:00Z')
+
+            cfg_a = dict(alias='team-a', client='fake', store_id='store-a', me=ME,
+                         identities=[ME], observe=False)
+            cfg_b = dict(alias='team-b', client='fake', store_id='store-b', me=HUMAN,
+                         identities=[HUMAN], observe=True)
+            ex_a = Mock(box={'alias': 'team-a', 'store_id': 'store-a', 'me': ME, 'observe': False})
+            ex_b = Mock(box={'alias': 'team-b', 'store_id': 'store-b', 'me': HUMAN, 'observe': True})
+
+            inbox_a = self._make_inbox({mid(1): (m_a1, None)}, [ME], {ME: (set(), set())})
+            inbox_b = self._make_inbox({mid(1): (m_b1, None), mid(2): (m_b2, None)}, [HUMAN], {HUMAN: (set(), set())})
+
+            boxes = {'team-a': (cfg_a, ex_a), 'team-b': (cfg_b, ex_b)}
+            inboxes = {ex_a: inbox_a, ex_b: inbox_b}
+            mb_mod = SimpleNamespace(get=lambda alias: boxes[alias][1].box)
+
+            with patch.dict(sys.modules, {'agent_mail': SimpleNamespace(mailboxes=mb_mod, team=TEAM)}), \
+                    patch.object(TeamMail, 'binding', side_effect=lambda _, alias: boxes[alias]), \
+                    patch.object(TeamMail, 'anchor', return_value={'head': 'h1'}), \
+                    patch.object(TeamMail, 'snapshot', side_effect=lambda ex, _: inboxes[ex]), \
+                    patch.object(TeamMail, 'cursor', side_effect=lambda inbox, who: inbox._cursors[who]):
+                data = TeamMail.read(cfg_a, 'list', '', all_mailboxes=True, mailboxes_path=mb_file)
+                self.assertEqual(data['unread_count'], 3)
+                self.assertEqual(len(data['mailboxes']), 2)
+                self.assertEqual(data['mailboxes'][0]['alias'], 'team-a')
+                self.assertEqual(data['mailboxes'][0]['observe'], False)
+                self.assertEqual(data['mailboxes'][0]['unread_count'], 1)
+                self.assertEqual(data['mailboxes'][1]['alias'], 'team-b')
+                self.assertEqual(data['mailboxes'][1]['observe'], True)
+                self.assertEqual(data['mailboxes'][1]['unread_count'], 2)
+
+                # Reading a thread in store-b routes to team-b and stays read-only
+                thread = TeamMail.read(cfg_a, 'thread', mid(2), target_store_id='store-b',
+                                       all_mailboxes=True, mailboxes_path=mb_file)
+                self.assertEqual(thread['store_id'], 'store-b')
+                self.assertEqual(thread['observe'], True)
+                self.assertEqual(thread['messages'][0]['Body'], 'Body B2')
+
+    def test_dedup_unread_count_same_store_same_msg_counted_once(self):
+        duplicate_entries = [
+            {'store_id': 's1', 'messages': [{'Id': mid(1), 'Incoming': True, 'Unread': True}]},
+            {'store_id': 's1', 'messages': [{'Id': mid(1), 'Incoming': True, 'Unread': True}]},
+            {'store_id': 's2', 'messages': [{'Id': mid(1), 'Incoming': True, 'Unread': True}]},
+        ]
+        self.assertEqual(TeamMail.dedup_unread_count(duplicate_entries), 2)
 
 
 class SafePull(unittest.TestCase):

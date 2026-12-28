@@ -9,6 +9,17 @@ using System.Web.Script.Serialization;
 
 namespace ClawdIsland
 {
+    internal sealed class TeamMailboxInfo
+    {
+        public string Alias { get; set; }
+        public string StoreId { get; set; }
+        public string Identity { get; set; }
+        public bool Observe { get; set; }
+        public string State { get; set; }
+        public int UnreadCount { get; set; }
+        public MailSnapshot Snapshot { get; set; }
+    }
+
     // Separate from the internal mailbox reader. The native Agent Mail client
     // owns authentication, verified snapshots and the shared sync lock.
     internal sealed class TeamMailStore
@@ -16,6 +27,23 @@ namespace ClawdIsland
         readonly string settings, original, interpreter;
         readonly Dictionary<string,object> config;
         const int MaxResponse=16*1024*1024;
+
+        internal string PrimaryAlias { get { return StringValue(config,"alias"); } }
+        internal string PrimaryStoreId { get { return StringValue(config,"store_id"); } }
+        internal string PrimaryIdentity { get { return StringValue(config,"me"); } }
+        internal bool PrimaryObserve { get { return BoolValue(config,"observe"); } }
+
+        static string StringValue(Dictionary<string,object> map,string key)
+        {
+            object val;
+            return map!=null && map.TryGetValue(key,out val) && val is string ? (string)val : "";
+        }
+
+        static bool BoolValue(Dictionary<string,object> map,string key)
+        {
+            object val;
+            return map!=null && map.TryGetValue(key,out val) && val is bool && (bool)val;
+        }
 
         static void CheckFile(string path)
         {
@@ -58,6 +86,23 @@ namespace ClawdIsland
         sealed class Result
         {
             public string state { get; set; }
+            public string alias { get; set; }
+            public string store_id { get; set; }
+            public string identity { get; set; }
+            public bool observe { get; set; }
+            public int unread_count { get; set; }
+            public List<MailboxEntry> mailboxes { get; set; }
+            public List<Letter> messages { get; set; }
+        }
+
+        sealed class MailboxEntry
+        {
+            public string alias { get; set; }
+            public string store_id { get; set; }
+            public string identity { get; set; }
+            public bool observe { get; set; }
+            public string state { get; set; }
+            public int unread_count { get; set; }
             public List<Letter> messages { get; set; }
         }
 
@@ -67,19 +112,46 @@ namespace ClawdIsland
             public string ThreadId { get; set; }
             public string From { get; set; }
             public string To { get; set; }
+            public string Cc { get; set; }
+            public string ReplyTo { get; set; }
             public string Subject { get; set; }
             public string CreatedAt { get; set; }
             public string Kind { get; set; }
             public string Body { get; set; }
+            public string StoreId { get; set; }
+            public string Alias { get; set; }
+            public string Identity { get; set; }
             public bool Incoming { get; set; }
             public bool Unread { get; set; }
         }
 
-        MailSnapshot Run(string operation,string selected,out string state)
+        static MailSnapshot BuildSnapshot(List<Letter> rows,string defaultStoreId,string defaultAlias,string defaultIdentity)
+        {
+            var snapshot=new MailSnapshot();
+            if (rows==null) return snapshot;
+            foreach (var row in rows)
+            {
+                string sid=String.IsNullOrEmpty(row.StoreId) ? defaultStoreId : row.StoreId;
+                var item=new MailItem {
+                    Id=row.Id, ThreadId=row.ThreadId, Subject=row.Subject,
+                    From=row.From, To=row.To, Cc=row.Cc, ReplyTo=row.ReplyTo,
+                    CreatedAt=row.CreatedAt, Kind=row.Kind,
+                    Incoming=row.Incoming, Body=row.Body,
+                    StoreId=sid,
+                    Alias=String.IsNullOrEmpty(row.Alias) ? defaultAlias : row.Alias,
+                    Identity=String.IsNullOrEmpty(row.Identity) ? defaultIdentity : row.Identity
+                };
+                snapshot.Messages.Add(item);
+                if (row.Incoming && row.Unread) snapshot.Unread.Add(row.Id);
+            }
+            return snapshot;
+        }
+
+        MailSnapshot Run(string operation,string selected,string targetStoreId,bool allMailboxes,out string state,out List<TeamMailboxInfo> mailboxes)
         {
             CheckBinding();
             var json=new JavaScriptSerializer { RecursionLimit=8, MaxJsonLength=MaxResponse };
-            var request=json.Serialize(new { config,operation,selected });
+            var request=json.Serialize(new { config, operation, selected, target_store_id=targetStoreId ?? "", all_mailboxes=allMailboxes });
             var encoded=Convert.ToBase64String(Encoding.UTF8.GetBytes(request));
             string source;
             using (var reader=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("TeamMail.py")))
@@ -108,30 +180,55 @@ namespace ClawdIsland
                 finally { if (!worker.HasExited) worker.Kill(); }
             }
             CheckBinding();
-            if (result==null || result.messages==null) throw new InvalidDataException();
-            var snapshot=new MailSnapshot();
-            foreach (var row in result.messages)
+            if (result==null || (result.messages==null && result.mailboxes==null)) throw new InvalidDataException();
+            mailboxes=new List<TeamMailboxInfo>();
+            if (result.mailboxes!=null && result.mailboxes.Count>0)
             {
-                var item=new MailItem { Id=row.Id,ThreadId=row.ThreadId,Subject=row.Subject,
-                    From=row.From,To=row.To,CreatedAt=row.CreatedAt,Kind=row.Kind,
-                    Incoming=row.Incoming,Body=row.Body,StoreId=(string)config["store_id"] };
-                snapshot.Messages.Add(item);
-                if (row.Incoming && row.Unread) snapshot.Unread.Add(row.Id);
+                foreach (var entry in result.mailboxes)
+                {
+                    if (entry==null) continue;
+                    string sid=String.IsNullOrEmpty(entry.store_id) ? PrimaryStoreId : entry.store_id;
+                    string al=String.IsNullOrEmpty(entry.alias) ? PrimaryAlias : entry.alias;
+                    string id=String.IsNullOrEmpty(entry.identity) ? PrimaryIdentity : entry.identity;
+                    var snap=BuildSnapshot(entry.messages,sid,al,id);
+                    mailboxes.Add(new TeamMailboxInfo {
+                        Alias=al, StoreId=sid, Identity=id, Observe=entry.observe,
+                        State=entry.state ?? result.state, UnreadCount=snap.Unread.Count, Snapshot=snap
+                    });
+                }
+            }
+            else
+            {
+                string sid=String.IsNullOrEmpty(result.store_id) ? PrimaryStoreId : result.store_id;
+                string al=String.IsNullOrEmpty(result.alias) ? PrimaryAlias : result.alias;
+                string id=String.IsNullOrEmpty(result.identity) ? PrimaryIdentity : result.identity;
+                var snap=BuildSnapshot(result.messages,sid,al,id);
+                mailboxes.Add(new TeamMailboxInfo {
+                    Alias=al, StoreId=sid, Identity=id, Observe=result.observe || PrimaryObserve,
+                    State=result.state, UnreadCount=snap.Unread.Count, Snapshot=snap
+                });
             }
             state=result.state;
-            return snapshot;
+            return mailboxes.Count>0 ? mailboxes[0].Snapshot : new MailSnapshot();
         }
 
         internal MailSnapshot Read(bool pull,out string state)
         {
-            return Run(pull?"pull":"list","",out state);
+            List<TeamMailboxInfo> boxes;
+            return Run(pull?"pull":"list","", "", true, out state, out boxes);
+        }
+
+        internal MailSnapshot ReadAll(bool pull,out string state,out List<TeamMailboxInfo> mailboxes)
+        {
+            return Run(pull?"pull":"list","", "", true, out state, out mailboxes);
         }
 
         internal List<MailItem> Thread(MailItem item)
         {
-            if (item.StoreId!=(string)config["store_id"]) throw new InvalidDataException();
+            if (item==null || String.IsNullOrEmpty(item.StoreId)) throw new InvalidDataException();
             string state;
-            var rows=Run("thread",item.Id,out state).Messages;
+            List<TeamMailboxInfo> boxes;
+            var rows=Run("thread",item.Id,item.StoreId,true,out state,out boxes).Messages;
             if (rows.Any(m=>m.ThreadId!=item.ThreadId) || !rows.Any(m=>m.Id==item.Id))
                 throw new InvalidDataException();
             return rows;

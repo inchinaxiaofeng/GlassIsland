@@ -16,7 +16,8 @@ namespace ClawdIsland
 
     internal sealed class MailItem
     {
-        public string Id, ThreadId, Subject, From, To, Body, CreatedAt, Kind;
+        public string Id, ThreadId, Subject, From, To, Cc, ReplyTo, Body, CreatedAt, Kind;
+        public string Alias, Identity;
         public bool Incoming;
         internal string StoreId;
     }
@@ -30,6 +31,7 @@ namespace ClawdIsland
         readonly JavaScriptSerializer json=new JavaScriptSerializer { RecursionLimit=8, MaxJsonLength=4*1024*1024 };
         Dictionary<string,Header> cache=new Dictionary<string,Header>();
         string storeId;
+        internal string StoreId { get { return storeId; } }
 
         static DirectoryInfo LocalDirectory(string root)
         {
