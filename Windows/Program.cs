@@ -138,6 +138,7 @@ namespace ClawdIsland
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("打开网页面板",null,delegate { OpenPage(false); });
             menu.Items.Add("日报中心",null,delegate { OpenPage(true); });
+            menu.Items.Add("审批规则…",null,delegate { OpenPolicyWeb(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出灵动岛",null,delegate { Close(); });
             tray.ContextMenuStrip=menu;

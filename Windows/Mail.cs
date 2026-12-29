@@ -794,5 +794,32 @@ namespace ClawdIsland
             }
             catch (Exception) { if (showMail && !teamSelected) Notice("未能连接该邮箱的本机工作台"); }
         }
+
+        async void OpenPolicyWeb()
+        {
+            if (closed) return;
+            try
+            {
+                using (var http=new HttpClient(new HttpClientHandler {
+                    AllowAutoRedirect=false,UseProxy=false,UseCookies=false }) {
+                    Timeout=TimeSpan.FromSeconds(4),MaxResponseContentBufferSize=64*1024 })
+                using (var resp=await http.GetAsync(MailWeb,HttpCompletionOption.ResponseHeadersRead))
+                {
+                    if (!resp.IsSuccessStatusCode) throw new InvalidDataException();
+                }
+            }
+            catch (Exception)
+            {
+                Notice("未能连接本机邮件工作台，请先启动 amail-web");
+                return;
+            }
+            if (closed) return;
+            try
+            {
+                using (Process.Start(new ProcessStartInfo(MailWeb+"?open=policy") { UseShellExecute=true })) { }
+                Collapse();
+            }
+            catch (Exception) { Notice("无法打开默认浏览器"); }
+        }
     }
 }
