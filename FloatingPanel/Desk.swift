@@ -98,12 +98,28 @@ extension Board {
             }
         }
     }
+    #if TEST
+    // Opt in only for the bridge test. Other UI fixtures supply DeskData directly.
+    static var testDeskScript: URL?
+    #else
     static var deskScript: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config/scripts/clawd_desk.py")
     }
+    #endif
+    func toggleFollow(_ todo: Todo) async {
+        // Desk exposes a toggle, so a missing or stale flag cannot be treated as false.
+        guard hasDesk, !saving, !deskError, !todo.done,
+              state.todos.contains(where: { $0.id == todo.id && !$0.done }),
+              meta(todo.id)?.status == "todo" else { return }
+        await refreshDesk(force:true, request:["action":"follow", "id":String(todo.id)])
+    }
     func refreshDesk(force:Bool = false, request:[String:String] = [:]) async {
-        #if !TEST
         guard hasDesk else { return }
+        #if TEST
+        guard let file = Self.testDeskScript else { return }
+        #else
+        let file = Self.deskScript
+        #endif
         let writing = !request.isEmpty
         guard force || (!deskReading && !saving && Date().timeIntervalSince(lastDesk) > (mode == .compact ? 55 : 12)) else { return }
         if writing && saving { return }
@@ -115,7 +131,6 @@ extension Board {
         lastDesk = Date()
         defer { if stamp == deskVersion { deskReading = false }; if writing { saving = false } }
         do {
-            let file = Self.deskScript
             let data = try await Task.detached(priority:.utility) {
                 let p=Process(), input=Pipe(), output=Pipe()
                 p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
@@ -141,7 +156,9 @@ extension Board {
                 hint(error); lastDesk = .distantPast; return
             }
             let next = try JSONDecoder().decode(DeskData.self,from:data)
-            if writing {
+            // Following only changes Desk metadata. Use the returned snapshot
+            // directly, without delaying the flag on a second HUD round trip.
+            if writing && request["action"] != "follow" {
                 revision += 1
                 if let snapshot = try? await service.snapshot() { apply(snapshot) }
                 if request["action"] == "accept" { deskFilter = .all; hint("已保存到我的待办") }
@@ -154,6 +171,7 @@ extension Board {
                 desk = next
                 layout()
             }
+            #if !TEST
             let hour = Calendar.current.component(.hour,from:Date())
             let today = next.date
             let defaults = UserDefaults.standard
@@ -165,13 +183,13 @@ extension Board {
                 let yesterday = DeskSummary.day(Calendar.current.date(byAdding:.day,value:-1,to:Date())!)
                 announce("昨日完成 \(next.done.filter{$0.finished.hasPrefix(yesterday)}.count) 项 · 今日及逾期待办 \(next.tasks.filter{$0.status=="todo" && !$0.due.isEmpty && String($0.due.prefix(10)) <= today}.count) 项")
             }
+            #endif
             if deskError { deskError=false }
         } catch {
             guard stamp == deskVersion else { return }
             if !deskError { deskError=true }
-            if writing { hint("操作未确认，请刷新后查看") }
+            if writing { lastDesk = .distantPast; hint("操作未确认，请刷新后查看") }
         }
-        #endif
     }
     func openFull() {
         let page = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/clawd-daily/我的待办.html")
@@ -244,8 +262,11 @@ private struct SuggestionTile:View {
 
 struct DeskTop:View {
     @ObservedObject var board:Board
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         let items=board.desk.items
+        let ink = scheme == .dark ? Color.white : Color.black
+        let selection = scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.9)
         if !items.isEmpty {
             Button { board.inboxOpen.toggle() } label:{
                 HStack {
@@ -266,7 +287,7 @@ struct DeskTop:View {
         }
         HStack {
             Text("我的待办").fontWeight(.semibold)
-            Button("展开全部") { board.openFull() }.buttonStyle(.plain).foregroundStyle(.blue)
+            Button("展开全部") { board.openFull() }.buttonStyle(.plain).foregroundStyle(SignalColor.mail)
             Spacer()
             Text(board.deskError ? "读取失败，保留上次结果" : board.desk.sync).lineLimit(2).foregroundStyle(.secondary)
             Button { Task { await board.refreshDesk(force:true) } } label:{Image(systemName:"arrow.clockwise")}
@@ -277,12 +298,13 @@ struct DeskTop:View {
                 Button { board.deskFilter=filter } label: {
                     Text(filter.rawValue).font(.system(size:12,weight:board.deskFilter==filter ? .semibold : .regular))
                         .frame(maxWidth:.infinity).frame(height:24)
-                        .foregroundStyle(board.deskFilter==filter ? Color.primary : .secondary)
-                        .background(board.deskFilter==filter ? Color(nsColor:.controlBackgroundColor) : .clear,in:RoundedRectangle(cornerRadius:7))
+                        .foregroundStyle(ink.opacity(board.deskFilter == filter ? 1 : 0.72))
+                        .background(board.deskFilter == filter ? selection : .clear,in:RoundedRectangle(cornerRadius:7))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                 .accessibilityAddTraits(board.deskFilter == filter ? .isSelected : [])
             }
-        }.padding(3).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+        }.padding(3).background(ink.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
     }
 }
 

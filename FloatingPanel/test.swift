@@ -60,15 +60,35 @@ extension PanelApp {
                        "Desk links take precedence and local board pages remain available")
             }
             do {
-                let sample = Session(id:"codex:sample",status:"RUNNING",source:"codex",workspace:"orchard",task:"查看回归记录")
-                let done = Session(id:"codex:done",status:"DONE",source:"codex",workspace:sample.workspace,task:"更新任务看板",unread:true)
-                let ai = Session(id:"codex:ai",status:"DONE",source:"codex",workspace:"atlas-kit",task:"整理本周工作",unread:true)
-                verify(SignalColor.project(sample) == SignalColor.project(done) &&
-                       SignalColor.project(sample) != SignalColor.project(ai),"Codex project color ignores status and unread marks")
-                var other = sample
-                other.source = "antigravity"
-                verify(SignalColor.project(other) == .secondary &&
-                       SignalColor.project(Session(id:"codex:none",status:"DONE")) == .secondary,"neutral non-Codex and missing labels")
+                let sample = Session(id:"codex:sample",status:"RUNNING",source:"codex",workspace:"orchard")
+                let done = Session(id:"codex:done",status:"DONE",source:"codex",workspace:" orchard ",unread:true)
+                let agy = Session(id:"agy:sample",status:"DONE",source:"antigravity",workspace:"-",workspacePath:#"C:\src\Orchard\"#)
+                let cli = Session(id:"claude:sample",status:"RUNNING",source:"claude",workspace:"/Users/demo/orchard/")
+                verify(agy.project == "Orchard" && cli.project == "orchard" &&
+                       [done,agy,cli].allSatisfy { SignalColor.project($0) == SignalColor.project(sample) } &&
+                       SignalColor.project(sample) != SignalColor.projectName("atlas-kit"),
+                       "project color follows the folder across clients, paths, status and unread changes")
+                verify(SignalColor.project(Session(id:"codex:none",status:"DONE")) == .secondary &&
+                       SignalColor.projectName("Session") == .secondary &&
+                       ProjectColor.shortName(workspace:"https://example.com/a",workspacePath:nil).isEmpty &&
+                       ProjectColor.shortName(workspace:"",workspacePath:"C:").isEmpty,
+                       "missing, generic and URL workspaces have no project accent")
+                let names = ["orchard", "atlas-kit", "agy", "项目乙", "island", "Clawd Studio", "Relay"]
+                verify(names.compactMap(ProjectColor.slot) == Array(0...6),
+                       "stable project swatches match ClawdKit reference values for ASCII and Unicode")
+                for dark in [false,true] {
+                    var env = EnvironmentValues()
+                    env.colorScheme = dark ? .dark : .light
+                    func luminance(_ color:Color) -> Double {
+                        let c = color.resolve(in:env)
+                        return 0.2126 * Double(c.linearRed) + 0.7152 * Double(c.linearGreen) + 0.0722 * Double(c.linearBlue)
+                    }
+                    let bg = luminance(Color(white:dark ? 0.28 : 0.90))
+                    verify(names.allSatisfy { name in
+                        let fg = luminance(SignalColor.projectName(name))
+                        return (max(fg,bg) + 0.05) / (min(fg,bg) + 0.05) >= 4.5
+                    }, "project labels contrast on " + (dark ? "dark" : "light") + " sample cards")
+                }
             }
             let command = SecondAccount.executable + " --user-data-dir=" + SecondAccount.desktop.path
             verify(SecondAccount.matches(command) && !SecondAccount.matches(SecondAccount.executable) && !SecondAccount.matches(command+"-copy"),"only the exact second desktop profile")
@@ -146,6 +166,47 @@ extension PanelApp {
             verify(abs(scaled.x-327.5) < 0.01 && abs(scaled.y-210) < 0.01,"custom position scales relative to visible area")
             let edge = IslandPlacement.dragged(NSRect(x:1732,y:63,width:316,height:38),on:wide,primary:true)
             verify(edge.resolve([changed])?.anchor == NSPoint(x:1124,y:45),"right and bottom snap survive resize")
+            do {
+                var memory = IslandPlacements.restore(saved)
+                verify(memory.position(on:[wide,portrait]) == pinned, "migrate the legacy single display preference")
+                memory.remember(free,on:wide)
+                memory.remember(pinned,on:portrait)
+                let persisted = try! JSONEncoder().encode(memory)
+                var afterRestart = IslandPlacements.restore(persisted)
+                verify(afterRestart.position(on:[wide,portrait]) == pinned &&
+                       afterRestart.position(on:[portrait,wide]) == pinned,
+                       "restart and primary switch keep the last explicit display")
+                verify(afterRestart.position(on:[changed]).resolve([changed])?.anchor == scaled,
+                       "unplug falls back to the other display's own scaled position")
+                verify(afterRestart.position(on:[laptop]) == .primary &&
+                       afterRestart.position(on:[]).resolve([]) == nil,
+                       "unknown display uses top center and an empty screen list is safe")
+                verify(afterRestart.position(on:[changed,moved]).resolve([changed,moved])?.anchor == NSPoint(x:2498,y:1353),
+                       "reconnect after fallback restores the preferred display without overwriting it")
+                afterRestart.remember(.primary,on:wide)
+                verify(afterRestart.position(on:[wide,portrait]) == .primary &&
+                       afterRestart.position(on:[portrait]) == pinned,
+                       "top center clears only the primary's saved offset")
+                verify(IslandPlacements.restore(Data("invalid".utf8)).position(on:[wide]) == .primary,
+                       "malformed display preferences safely reset to the primary")
+                let real = NSScreen.screens.map { IslandPlacement.describe($0) }
+                if real.count >= 2, let other = real.dropFirst().first(where: { $0.id != real[0].id }) {
+                    let first = real[0]
+                    var actual = IslandPlacements()
+                    for (screen,dx) in [(first,CGFloat(-42)), (other,CGFloat(42))] {
+                        let frame = NSRect(x:screen.visible.midX + dx - 100,y:screen.visible.maxY - 45,width:200,height:38)
+                        actual.remember(.dragged(frame,on:screen,primary:screen.id == first.id,snap:false),on:screen)
+                    }
+                    let loaded = IslandPlacements.restore(try! JSONEncoder().encode(actual))
+                    let fallback = loaded.position(on:[first]).resolve([first])?.anchor
+                    let reattached = loaded.position(on:real).resolve(real)?.anchor
+                    verify(fallback?.x.rounded() == (first.visible.midX - 42).rounded() &&
+                           fallback?.y.rounded() == (first.visible.maxY - 7).rounded() &&
+                           reattached?.x.rounded() == (other.visible.midX + 42).rounded() &&
+                           reattached?.y.rounded() == (other.visible.maxY - 7).rounded(),
+                           "two connected Mac displays restore separate positions from the same saved record")
+                }
+            }
             panel.orderFrontRegardless()
             await board.refresh()
             verify(board.online == true && board.state.running == 2 && board.state.unread == 1 && board.state.remaining == 4,"read state")
@@ -183,6 +244,40 @@ extension PanelApp {
             probe.apply(board.state)
             probe.setMode(.compact)
             verify(probe.highlight == firstSignal,"expanding and folding do not replay notifications")
+            do {
+                let reminders = Board()
+                let a = Session(id:"a",status:"WAITING_FOR_INPUT",workspace:"Orchard")
+                let b = Session(id:"b",status:"WAITING_FOR_APPROVAL")
+                let c = Session(id:"c",status:"ATTENTION")
+                let baseline = Snapshot(sessions:[a,b])
+                reminders.apply(baseline)
+                verify(reminders.highlight == nil && reminders.notice == nil && reminders.state.waiting == 2,
+                       "startup waiting cards are counted without a banner queue or flash")
+                reminders.apply(Snapshot(sessions:[b,a]))
+                reminders.apply(Snapshot(sessions:[a]))
+                reminders.apply(baseline)
+                verify(reminders.highlight == nil, "temporarily absent or reordered waiting cards stay quiet")
+                reminders.apply(Snapshot(sessions:[a,c]))
+                let first = reminders.pulse(for:.waiting)
+                verify(first != nil && reminders.state.waiting == 2 && !c.active,
+                       "ATTENTION flashes for a new ID at the same total")
+                reminders.apply(Snapshot(sessions:[a,c]))
+                reminders.apply(Snapshot(sessions:[c,a]))
+                verify(reminders.highlight == first && reminders.mode == .compact && reminders.notice == nil &&
+                       reminders.size.height == IslandMetrics.height, "polling does not replay or resize a waiting flash")
+                reminders.apply(Snapshot(sessions:[Session(id:"a",status:"RUNNING"),c]))
+                reminders.apply(Snapshot(sessions:[a,c]))
+                verify(reminders.highlight != first, "a later request in the same session flashes again")
+                let second = reminders.highlight
+                reminders.online = false
+                reminders.apply(Snapshot(sessions:[Session(id:"new",status:"WAITING_FOR_USER")]))
+                verify(reminders.highlight == second && reminders.notice == nil, "offline backlog is silent on reconnect")
+                reminders.setMode(.expanded)
+                reminders.apply(baseline)
+                reminders.setMode(.compact)
+                reminders.apply(baseline)
+                verify(reminders.highlight == second && reminders.notice == nil, "expanded requests never replay when folded")
+            }
             await capture("island")
             bridge.start()
             bridge.receive(["expanded":true,"unread":-1,"online":true],at:0)
@@ -434,9 +529,14 @@ extension PanelApp {
             await capture("report")
             let file = board.todayReport
             board.generate = { _ in
-                try? FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-                try? Data("test".utf8).write(to:file)
-                return true
+                do {
+                    try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                    try Data("test".utf8).write(to:file)
+                    return true
+                } catch {
+                    print("Cannot write test report", error)
+                    return false
+                }
             }
             await board.generateReport()
             verify(openedFile == file && !board.reportPrompt && !board.generating,"generated report opens")
@@ -490,6 +590,8 @@ extension PanelApp {
                    board.pulse(for:.mail) == nil,"new reply request lights only the waiting count")
             verify(board.state.waiting == 1 && board.state.running == 2 && board.state.sessions.first?.waiting == true,"async prompt remains pinned beyond HUD list")
             verify(board.state.sessions.first?.target?.id?.hasSuffix("004") == true,"waiting card links to verified thread")
+            verify(board.mode == .compact && panel.frame.height == IslandMetrics.height && board.notice == nil,
+                   "native request keeps the compact bar at its original height until clicked")
             await capture("waiting")
             let noticePoint = NSPoint(x:100,y:11)
             mouse(.leftMouseDown,at:noticePoint)
@@ -531,6 +633,62 @@ extension PanelApp {
             board.select(.todos)
             verify(board.mode == .expanded && board.size.height <= 630,"explicit tab selection")
             verify(roundedPanel() && !panel.hasShadow,"reopening to-dos restores expanded corners")
+            do {
+                let home = URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!)
+                Board.testDeskScript = home.appendingPathComponent(".gemini/config/scripts/test_desk.py")
+                defer { Board.testDeskScript = nil }
+                let probe = Board()
+                probe.hasDesk = true
+                probe.state = board.state
+                await probe.refreshDesk(force:true)
+                let pending = probe.rows.first { !$0.done }!
+                let done = probe.rows.first { $0.done }!
+                verify(!probe.deskError && probe.meta(pending.id)?.following == false, "Desk reads initial follow flags")
+                probe.deskFilter = .follow
+                await probe.toggleFollow(pending)
+                verify(probe.visibleRows == [pending] && !probe.saving, "marking a task updates the follow filter")
+                let reopened = Board()
+                reopened.hasDesk = true
+                reopened.state = probe.state
+                reopened.deskFilter = .follow
+                await reopened.refreshDesk(force:true)
+                verify(reopened.visibleRows == [pending], "a fresh Desk process restores the flag after reopening")
+                board.hasDesk = true
+                board.desk = reopened.desk
+                layout()
+                let previousAppearance = panel.appearance
+                panel.appearance = NSAppearance(named:.aqua)
+                await capture("flags")
+                panel.appearance = NSAppearance(named:.darkAqua)
+                await capture("flags-dark")
+                panel.appearance = previousAppearance
+                @MainActor func clickTask(at point:NSPoint) async {
+                    mouse(.leftMouseDown,at:point)
+                    mouse(.leftMouseUp,at:point)
+                    await pause()
+                }
+                await clickTask(at:NSPoint(x:panel.frame.width * 0.61,y:panel.frame.height - 125))
+                verify(board.deskFilter == .follow && board.visibleRows == [pending], "click follow filter on the native task panel")
+                await capture("following")
+                let flag = NSPoint(x:panel.frame.width - 64,y:panel.frame.height - 175)
+                await clickTask(at:flag)
+                verify(board.visibleRows.isEmpty && board.meta(pending.id)?.following == false, "click filled flag to remove the task from follow")
+                board.deskFilter = .all
+                await pause()
+                await clickTask(at:flag)
+                verify(board.meta(pending.id)?.following == true, "click outline flag to restore follow")
+                board.hasDesk = false
+                board.desk = DeskData()
+                let before = reopened.deskVersion
+                await reopened.toggleFollow(done)
+                verify(reopened.deskVersion == before && !reopened.deskError, "completed tasks cannot toggle follow")
+                await reopened.toggleFollow(pending)
+                verify(reopened.visibleRows.isEmpty && !reopened.deskError, "removing a flag immediately leaves the follow filter")
+                await probe.refreshDesk(force:true)
+                verify(probe.visibleRows.isEmpty && probe.meta(pending.id)?.following == false, "other Desk views reload the removed flag")
+                probe.deskFilter = .all
+                verify(probe.visibleRows.contains(pending) && probe.state.todos == board.state.todos, "unfollowing does not complete or duplicate tasks")
+            }
             board.hasDesk = true
             board.desk.date = DeskSummary.day(Date())
             let pendingCount = board.state.remaining
@@ -657,7 +815,12 @@ extension PanelApp {
                             conversationTitle:"历史记录容错-深度4 · 3",requestPreview:"",isCLI:true,updatedAt:now-1800)
                 ]
                 layout()
+                let priorAppearance = panel.appearance
+                panel.appearance = NSAppearance(named:.aqua)
                 await capture("cards")
+                panel.appearance = NSAppearance(named:.darkAqua)
+                await capture("cards-dark")
+                panel.appearance = priorAppearance
                 board.state.sessions = saved
                 layout()
             }

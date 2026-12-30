@@ -9,7 +9,7 @@ private let mint = Color(red:0.13, green:0.71, blue:0.52)
 private let gold = Color(red:0.92, green:0.60, blue:0.12)
 private let levels = ["P0", "P1", "P2"]
 private func ink(_ priority: String) -> Color {
-    priority == "P0" ? .red : (priority == "P1" ? .orange : .secondary)
+    priority == "P0" ? SignalColor.urgent : (priority == "P1" ? SignalColor.review : SignalColor.detail)
 }
 
 private struct ClawdMark: View {
@@ -82,31 +82,12 @@ enum SignalColor {
         })
     }
     static let quiet = Color.primary.opacity(0.66)
+    static let detail = adaptive(NSColor(white:0.34,alpha:1), NSColor(white:0.77,alpha:1))
+    static let urgent = adaptive(NSColor(srgbRed:0.74,green:0.12,blue:0.13,alpha:1),
+                                 NSColor(srgbRed:1,green:0.56,blue:0.54,alpha:1))
     // Keep project names independent of status and unread indicators.
-    private static let blueProject = adaptive(NSColor(srgbRed:0.10,green:0.34,blue:0.65,alpha:1),
-                                           NSColor(srgbRed:0.49,green:0.76,blue:1,alpha:1))
-    private static let purpleProject = adaptive(NSColor(srgbRed:0.44,green:0.24,blue:0.66,alpha:1),
-                                       NSColor(srgbRed:0.80,green:0.66,blue:1,alpha:1))
-    private static let otherProjects = [blueProject, purpleProject,
-        adaptive(NSColor(srgbRed:0.61,green:0.19,blue:0.42,alpha:1), NSColor(srgbRed:0.98,green:0.65,blue:0.82,alpha:1)),
-        adaptive(NSColor(srgbRed:0.12,green:0.39,blue:0.46,alpha:1), NSColor(srgbRed:0.53,green:0.83,blue:0.89,alpha:1)),
-        adaptive(NSColor(srgbRed:0.27,green:0.30,blue:0.63,alpha:1), NSColor(srgbRed:0.67,green:0.72,blue:1,alpha:1)),
-        adaptive(NSColor(srgbRed:0.38,green:0.32,blue:0.48,alpha:1), NSColor(srgbRed:0.83,green:0.76,blue:0.91,alpha:1))
-    ]
-    static func project(_ session: Session) -> Color {
-        guard session.isCodex else { return .secondary }
-        return projectName(session.project)
-    }
-    static func projectName(_ value:String) -> Color {
-        let name = value.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        switch name {
-        case "", "/", "-": return .secondary
-        default:
-            // Swift's hashValue changes between launches.
-            let key = name.utf8.reduce(UInt32(0)) { ($0 &* 31) &+ UInt32($1) }
-            return otherProjects[Int(key) % otherProjects.count]
-        }
-    }
+    static func project(_ session: Session) -> Color { projectName(session.project) }
+    static func projectName(_ value:String) -> Color { ProjectColor.label(value) }
     static let unread = adaptive(NSColor(srgbRed:1,green:0.50,blue:0.02,alpha:1),
                                NSColor(srgbRed:1,green:0.64,blue:0.16,alpha:1))
     static let review = adaptive(NSColor(srgbRed:0.70,green:0.28,blue:0,alpha:1),
@@ -218,6 +199,8 @@ private struct MailReviewSlot: View {
 // narrow inner highlight even then, without taking keyboard focus.
 private struct GlassRim: View {
     @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let waiting: Board.Highlight?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius:25,style:.continuous)
@@ -230,6 +213,18 @@ private struct GlassRim: View {
                 .clipShape(shape)
             shape.inset(by:1.4).stroke(.black.opacity(0.12),lineWidth:1.3).blur(radius:1.4)
             shape.strokeBorder(glint,lineWidth:0.8)
+            if !reduceMotion {
+                // One soft sweep of light inside the glass. No window resize,
+                // focus change or animation loop while the request stays open.
+                shape.fill(SignalColor.unread.opacity(0.10))
+                    .overlay(shape.strokeBorder(SignalColor.unread,lineWidth:1.6))
+                    .keyframeAnimator(initialValue:0.0,trigger:waiting) { view, amount in
+                        view.opacity(waiting == nil ? 0 : amount)
+                    } keyframes: { _ in
+                        CubicKeyframe(0.86,duration:0.20)
+                        CubicKeyframe(0.0,duration:0.85)
+                    }
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -240,6 +235,14 @@ private struct Island: View {
     @ObservedObject var board: Board
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+
+    private var statusTip: String {
+        guard let pending = board.state.sessions.first(where:\.waiting) else {
+            return "Clawd Studio Kit · 运行、未读、待办 · 单击展开"
+        }
+        let name = pending.project.isEmpty ? pending.client : pending.project
+        return "\(name) · \(pending.label) · 共 \(board.state.waiting) 个会话等你处理，点击查看"
+    }
 
     private func status(spacing:CGFloat = 4) -> some View {
         HStack(spacing:0) {
@@ -292,7 +295,7 @@ private struct Island: View {
                 .frame(width:IslandMetrics.status + (board.focus == nil ? 0 : IslandMetrics.timer))
                 .frame(maxHeight:.infinity)
                 .overlay(Handle(board:board) { board.reveal() })
-                .help(board.state.waiting > 0 ? "\(board.state.waiting) 个会话等你处理 · 点击查看" : "Clawd Studio Kit · 运行、未读、待办 · 单击展开")
+                .help(statusTip)
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("等你处理 \(board.state.waiting)，运行 \(board.state.running)，未读 \(board.state.unread)，待办 \(board.state.remaining)")
                 .accessibilityAction { board.reveal() }
@@ -364,10 +367,16 @@ private struct Glyph: View {
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
     @LocalState private var over = false
+    private var ink: Color {
+        let foreground = scheme == .dark ? Color.white : Color.black
+        if color == .primary { return foreground }
+        if color == .secondary { return foreground.opacity(0.62) }
+        return color
+    }
     var body: some View {
         Button(action:action) {
             Image(systemName:icon).font(.system(size:12,weight:.semibold))
-                .foregroundStyle(color == .primary ? (scheme == .dark ? Color.white : Color.black) : color)
+                .foregroundStyle(ink)
                 .frame(width:25,height:25)
                 .background(.primary.opacity(over ? 0.09 : 0),in:RoundedRectangle(cornerRadius:7))
                 .contentShape(Rectangle())
@@ -480,7 +489,7 @@ private struct SessionTile: View {
     }
 
     var tint: Color {
-        if session.waiting { return .orange }
+        if session.waiting { return SignalColor.review }
         switch session.status {
         case "ERROR": return .red
         case "DONE": return mint
@@ -526,8 +535,16 @@ private struct SessionTile: View {
                         if let badge = session.targetBadge {
                             Text(badge).foregroundStyle(detail).fixedSize()
                         }
-                        if !project.isEmpty && project != text.title && !text.title.hasSuffix(" · " + project) {
-                            Text(project).truncationMode(.middle).foregroundStyle(session.isCodex ? SignalColor.project(session) : detail)
+                        if !project.isEmpty {
+                            HStack(spacing:4) {
+                                Circle().fill(ProjectColor.mark(project)).frame(width:6,height:6)
+                                    .accessibilityHidden(true)
+                                if project != text.title && !text.title.hasSuffix(" · " + project) {
+                                    Text(project).truncationMode(.middle).fontWeight(.medium)
+                                        .foregroundStyle(SignalColor.project(session))
+                                }
+                            }
+                            .help(project)
                         }
                         Spacer(minLength:2)
                         timeLabel
@@ -605,6 +622,12 @@ private struct TodoTile: View {
     @LocalState private var targeted = false
     @LocalState private var over = false
     var late: Bool { !todo.done && todo.due_state == "overdue" }
+    private var following: Bool { board.meta(todo.id)?.following == true }
+    private var followDisabled: Bool {
+        board.saving || board.deskError || board.meta(todo.id)?.status != "todo"
+    }
+    private var followAction: String { following ? "移出跟进中" : "标为跟进中" }
+    private func toggleFollow() { Task { await board.toggleFollow(todo) } }
     var body: some View {
         HStack(spacing:9) {
             Button { Task { await board.toggle(todo) } } label: {
@@ -619,16 +642,16 @@ private struct TodoTile: View {
                 HStack(spacing:7) {
                     Priority(level:todo.priority)
                     if let meta=board.meta(todo.id) {
-                        if meta.following && !todo.done { Text("跟进中").foregroundStyle(.orange) }
+                        if meta.following && !todo.done { Text("跟进中").foregroundStyle(SignalColor.review).fixedSize() }
                         if !meta.project.isEmpty { Text(meta.project).lineLimit(1).foregroundStyle(SignalColor.projectName(meta.project)) }
-                        if todo.due_time.isEmpty && !meta.due.isEmpty { Text(meta.due).foregroundStyle(String(meta.due.prefix(10)) < board.desk.date ? Color.red : .secondary) }
+                        if todo.due_time.isEmpty && !meta.due.isEmpty { Text(meta.due).foregroundStyle(String(meta.due.prefix(10)) < board.desk.date ? SignalColor.urgent : SignalColor.detail) }
                     }
                     if let url=board.sourceURL(for:todo) {
                         SourceButton(board:board, url:url, label:url.isFileURL ? "原文 ↗" : "飞书原文 ↗")
                             .fixedSize()
                     }
                     if !todo.due_time.isEmpty {
-                        Label(todo.due_time,systemImage:"clock").foregroundStyle(late ? Color.red : (todo.due_state == "soon" ? .orange : .secondary))
+                        Label(todo.due_time,systemImage:"clock").foregroundStyle(late ? SignalColor.urgent : (todo.due_state == "soon" ? SignalColor.review : SignalColor.detail))
                     }
                     if todo.is_daily != 0 { Label("每日",systemImage:"repeat") }
                     if todo.pomo_count > 0 { Label("\(todo.pomo_count)",systemImage:"timer") }
@@ -639,6 +662,11 @@ private struct TodoTile: View {
                 Glyph(icon:"pencil",tip:"编辑任务") { board.edit(todo) }
             }
             if !todo.done {
+                if board.hasDesk {
+                    Glyph(icon:following ? "flag.fill" : "flag",tip:followAction,
+                          color:following ? SignalColor.review : .secondary,action:toggleFollow)
+                        .disabled(followDisabled)
+                }
                 Image(systemName:"line.3.horizontal").foregroundStyle(.tertiary)
                     .font(.system(size:12,weight:.medium)).frame(width:18,height:28)
                     .contentShape(Rectangle()).draggable(board.token + ":" + String(todo.id)) {
@@ -653,9 +681,7 @@ private struct TodoTile: View {
         } isTargeted: { targeted = $0 }
         .contextMenu {
             if board.hasDesk && !todo.done {
-                Button(board.meta(todo.id)?.following == true ? "移回待办" : "标为跟进中") {
-                    Task { await board.refreshDesk(force:true,request:["action":"follow","id":String(todo.id)]) }
-                }
+                Button(followAction,action:toggleFollow).disabled(followDisabled)
             }
             Button("编辑任务") { board.edit(todo) }
             Button(todo.done ? "恢复任务" : "标为完成") { Task { await board.toggle(todo) } }
@@ -745,7 +771,7 @@ struct BoardView: View {
         Group {
             if board.mode == .compact {
                 Island(board:board)
-                    .overlay { GlassRim() }
+                    .overlay { GlassRim(waiting:board.state.waiting > 0 ? board.pulse(for:.waiting) : nil) }
             } else { expanded }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).tint(coral)
     }

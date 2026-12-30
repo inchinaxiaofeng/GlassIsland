@@ -13,7 +13,7 @@ struct Session: Decodable, Identifiable, Equatable {
     var agentTarget: Antigravity.Destination?
     var inputRequested = false
     var waiting: Bool {
-        inputRequested || ["WAITING_FOR_INPUT","WAITING_FOR_USER","WAITING_INPUT","AWAITING_USER_INPUT","WAITING_FOR_APPROVAL"].contains(status)
+        inputRequested || ["ATTENTION","WAITING_FOR_INPUT","WAITING_FOR_USER","WAITING_INPUT","AWAITING_USER_INPUT","WAITING_FOR_APPROVAL"].contains(status)
             || lastEvent == "PermissionRequest"
     }
     enum CodingKeys: String, CodingKey {
@@ -41,14 +41,7 @@ struct Session: Decodable, Identifiable, Equatable {
         }
     }
     var project: String {
-        let workspace = workspace?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
-        let path = workspace.isEmpty ? (workspacePath ?? "") : workspace
-        guard !path.contains("://") else { return "" }
-        let label = (path as NSString).lastPathComponent.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !["-", ".", "..", "/"].contains(label),
-              label.range(of:#"(?i)^(?:https?[-_](?:github|gitlab|www)[-_]|[a-z]:$)"#,options:.regularExpression) == nil
-        else { return "" }
-        return label
+        ProjectColor.shortName(workspace:workspace, workspacePath:workspacePath)
     }
     var isCodex: Bool { source == "codex" || (source == nil && id.hasPrefix("codex:")) }
     var isClaude: Bool { source == "claude" || (source == nil && id.hasPrefix("claude:")) }
@@ -349,6 +342,17 @@ final class Board: ObservableObject {
         let id = UUID()
     }
     @Published private(set) var highlight: Highlight?
+    // The native feed can evict a still-waiting card. Keep a bounded history
+    // of absent IDs so a change of list order cannot replay a request.
+    private var waitingIDs: [String] = []
+
+    private func enteredWaiting(_ sessions: [Session]) -> Bool {
+        let current = sessions.filter(\.waiting).map(\.id)
+        let visible = Set(sessions.map(\.id))
+        let entered = current.contains { !waitingIDs.contains($0) }
+        waitingIDs = current + waitingIDs.filter { !visible.contains($0) }.prefix(128)
+        return entered
+    }
 
     func pulse(for source: Highlight.Source) -> Highlight? {
         highlight?.source == source ? highlight : nil
@@ -544,13 +548,11 @@ final class Board: ObservableObject {
     func apply(_ next: Snapshot) {
         // Coalesce transitions in one snapshot, including a new unread replacing
         // an old one without changing the count. Initial load is only a baseline.
-        var attention: Highlight.Source?
-        for pending in next.sessions where pending.waiting && !state.sessions.contains(where:{ $0.id == pending.id && $0.waiting }) {
-            attention = .waiting
-            announce("\(pending.project.isEmpty ? pending.client : pending.project) · \(pending.label)")
-        }
+        guard next != state || online != true else { return }
+        // No waiting banner or resize. The counter stays visible until answered.
+        var attention: Highlight.Source? = enteredWaiting(next.sessions) ? .waiting : nil
         for finished in next.sessions.filter({ s in
-            (s.status == "DONE" || s.status == "ERROR") &&
+            online == true && !s.waiting && (s.status == "DONE" || s.status == "ERROR") &&
             state.sessions.contains(where: { $0.id == s.id && ($0.active || $0.waiting) })
         }) {
             attention = attention ?? .session

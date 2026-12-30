@@ -172,11 +172,46 @@ struct IslandPlacement: Codable, Equatable {
         guard let first = screens.first else { return nil }
         let preferred = screens.first { $0.id == display }
         let visible = (preferred ?? first).visible
+        guard visible.width > 14, visible.height > IslandMetrics.height + 14 else { return nil }
         let b = visible.insetBy(dx:7,dy:7)
         let position = preferred == nil ? Self.primary : self
         let anchor = NSPoint(x:b.minX + b.width * position.x,
                              y:b.maxY - (1 - position.y) * (b.height - IslandMetrics.height))
         return (visible.insetBy(dx:6,dy:6), anchor)
+    }
+}
+
+// A fallback during undocking must neither replace the preferred display nor
+// forget where the island was last dropped on the laptop.
+struct IslandPlacements: Codable {
+    private var preferred: String?
+    private var positions: [String:IslandPlacement] = [:]
+
+    static func restore(_ data: Data?) -> Self {
+        guard let data else { return Self() }
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode(Self.self, from:data) { return saved }
+        // The previous single-display record stays readable until the next drop.
+        var result = Self()
+        if let old = try? decoder.decode(IslandPlacement.self, from:data), let id = old.display {
+            result.preferred = id
+            result.positions[id] = old
+        }
+        return result
+    }
+
+    mutating func remember(_ placement: IslandPlacement, on screen: IslandPlacement.Display) {
+        preferred = placement.display
+        // Dropping at the primary's top center restores automatic positioning.
+        positions[screen.id] = placement.display == nil ? nil : placement
+    }
+
+    func position(on screens: [IslandPlacement.Display]) -> IslandPlacement {
+        guard let first = screens.first else { return .primary }
+        let id = screens.first { $0.id == preferred }?.id ?? first.id
+        guard let saved = positions[id], saved.display == id,
+              (0...1).contains(saved.x), (0...1).contains(saved.y) else { return .primary }
+        return saved
     }
 }
 
@@ -193,7 +228,8 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var peerSize: NSSize?
     private var hadSharedBar = false
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-    private var placement = IslandPlacement.primary
+    private var placements = IslandPlacements()
+    private var dragging: IslandPlacement?
     private var lastMode: Mode = .compact
     private let agentAccess = NSMenuItem()
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -276,10 +312,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         runChecks()
         #else
         // The old islandAnchor has no display identity or source dimensions.
-        if let data = UserDefaults.standard.data(forKey:IslandPlacement.key),
-           let saved = try? JSONDecoder().decode(IslandPlacement.self,from:data) {
-            placement = saved
-        }
+        placements = .restore(UserDefaults.standard.data(forKey:IslandPlacement.key))
         layout()
         bridge.start()
         Task {
@@ -298,6 +331,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func layout(on screens: [IslandPlacement.Display], publish: Bool = true) {
+        let placement = dragging ?? placements.position(on:screens)
         guard let (b,anchor) = placement.resolve(screens) else { return }
         board.availableSize = b.size
         let size = board.size
@@ -315,7 +349,8 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if peerSize == nil {
             peerSize = hadSharedBar ? panel.frame.size : size
         }
-        let frameSize = peerSize ?? size
+        let requested = peerSize ?? size
+        let frameSize = NSSize(width:min(requested.width,b.width),height:min(requested.height,b.height))
         let x = max(b.minX,min(anchor.x - frameSize.width/2,b.maxX - frameSize.width))
         let y = max(b.minY,min(anchor.y,b.maxY) - frameSize.height)
         let frame = NSRect(origin:NSPoint(x:x.rounded(),y:y.rounded()),size:frameSize)
@@ -359,12 +394,16 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func place(_ proposed:NSRect, on screen:NSScreen, finished:Bool, snap:Bool = true) {
         let target = IslandPlacement.describe(screen)
-        placement = .dragged(proposed,on:target,primary:screen == NSScreen.screens.first,snap:finished && snap)
-        #if !TEST
+        let placement = IslandPlacement.dragged(proposed,on:target,primary:screen == NSScreen.screens.first,snap:finished && snap)
+        dragging = finished ? nil : placement
         if finished {
-            UserDefaults.standard.set(try? JSONEncoder().encode(placement),forKey:IslandPlacement.key)
+            placements.remember(placement,on:target)
+            #if !TEST
+            if let data = try? JSONEncoder().encode(placements) {
+                UserDefaults.standard.set(data,forKey:IslandPlacement.key)
+            }
+            #endif
         }
-        #endif
         // Only the drop needs a new shared anchor, not every pointer sample.
         layout(on:[target],publish:finished)
     }
@@ -372,6 +411,7 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bridge.stop()
     }
     func applicationDidChangeScreenParameters(_ notification:Notification) {
+        dragging = nil
         layout()
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool {
@@ -395,7 +435,8 @@ final class PanelApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         board.setMode(.expanded)
     }
     @objc func reset() {
-        placement = .primary
+        placements = IslandPlacements()
+        dragging = nil
         UserDefaults.standard.removeObject(forKey:IslandPlacement.key)
         UserDefaults.standard.removeObject(forKey:"islandAnchor")
         manuallyHidden = false

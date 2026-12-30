@@ -118,6 +118,28 @@ with tempfile.TemporaryDirectory() as tmp:
         history.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", (uid(1), "turn1", 0, int(time.time()), "inProgress", 1))
     scripts = root / ".gemini/config/scripts"
     scripts.mkdir(parents=True)
+    # A new process handles each Desk read/write. Keep the fixture's flags with
+    # its existing tasks so a fresh Board must reload them from the bridge.
+    (scripts / "test_desk.py").write_text("""
+import json
+from pathlib import Path
+import sys
+
+tasks = Path(__file__).resolve().parents[3] / "tasks.json"
+rows = json.loads(tasks.read_text())
+req = json.load(sys.stdin)
+if req:
+    assert req["action"] == "follow" and isinstance(req["id"], str)
+    row = next(t for t in rows if t["id"] == int(req["id"]))
+    assert row["status"] != "done"
+    row["following"] = not row.get("following", False)
+    tasks.write_text(json.dumps(rows))
+for row in rows:
+    row.update(status="done" if row["status"] == "done" else "todo",
+               following=row.get("following", False), due="", origin="", project="",
+               note="", url="", created="2026-01-01")
+print(json.dumps(dict(tasks=rows, items=[], done=[], sync="fixture", date="2026-01-01", path="")))
+""")
     # Exercise the same subprocess and stdin path as a real edit, with a stub module.
     (scripts / "clawd_daily_db.py").write_text("""
 import json
