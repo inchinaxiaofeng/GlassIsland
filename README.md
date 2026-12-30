@@ -1,16 +1,16 @@
 # Glass Island
 
-[v2.5.0 下载与发布说明](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) · [Windows 安装指南](Windows/README.md) · [macOS 构建说明](#构建与运行)
+[v2.6.0 下载与发布说明](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.6.0) · [Windows 安装指南](Windows/README.md) · [macOS 构建说明](#构建与运行)
 
 ## Windows 10 / 11
 
-Glass Island 的 Windows 客户端 Clawd Island 通过本机 Clawd Studio Kit 读取会话和待办。当前源码为 **1.8**，支持按 Agent 区分会话、定位命令行终端、调整面板尺寸、打开飞书原文和查看本机 Agent Mail 邮箱。使用这些功能请按[Windows 构建说明](Windows/README.md#构建与测试)编译。
+Glass Island 的 Windows 客户端 Clawd Island 通过本机 Clawd Studio Kit 读取会话和待办。当前客户端为 **1.8.0**，支持按 Agent 区分会话、定位命令行终端、调整面板尺寸、打开飞书原文和查看本机 Agent Mail 邮箱。
 
-已发布的 **v2.5.0** 包含 Windows 客户端 **1.1**，可下载[当前用户安装包](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland-Setup.exe)或[便携版](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/ClawdIsland.exe)。两个文件均未签名，可用 [SHA-256 校验文件](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.5.0/SHA256SUMS.txt)核对。
+从 **v2.6.0** 发布页下载[当前用户安装包](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.6.0/ClawdIsland-Setup.exe)或[便携版](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.6.0/ClawdIsland.exe)。两个文件均未签名，可用 [SHA-256 校验文件](https://github.com/inchinaxiaofeng/GlassIsland/releases/download/v2.6.0/SHA256SUMS.txt)核对。
 
 ## macOS
 
-当前源码构建的是 macOS 共享浮窗宿主 Glass Island 2.5.0。此客户端版本独立于上面已发布的仓库标签。收起时从左到右显示运行中的会话、未读会话和未完成待办。连接 Agent Mail Float 后，分隔线右侧用蓝色信封显示邮箱未读数。旁边的橙色「待审」显示需要跟进的邮件总数，悬停可查看其中有多少封已收到 Agent 反馈、正等你确认。待审归零时入口收起。
+macOS 共享浮窗宿主 **Glass Island 2.6.0** 以源码提供，请按[构建说明](#构建与运行)使用本机签名。收起时从左到右显示运行中的会话、未读会话和未完成待办。连接 Agent Mail Float 后，分隔线右侧用蓝色信封显示邮箱未读数。旁边的橙色「待审」显示需要跟进的邮件总数，悬停可查看其中有多少封已收到 Agent 反馈、正等你确认。待审归零时入口收起。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Previews/dark.png">
@@ -23,7 +23,7 @@ Glass Island 的 Windows 客户端 Clawd Island 通过本机 Clawd Studio Kit �
 
 平时保留橙色 Clawd 标识，其他图标使用中性色。未读会话和邮件分别以橙色、蓝色小胶囊标出，读完后恢复原样。有待回复或待批准请求时，左侧标识换成橙色气泡和数量。
 
-收起时，新未读、任务完成或出错会让对应位置的胶囊短暂亮起。新会话进入待回复或待批准状态时，岛的内沿会轻亮约一秒，橙色气泡保留到处理完毕。提示不改变岛的高度，也不自动展开。首次读取、重复刷新和重新连接不会重播旧请求。系统开启「减少动态效果」时只保留静态状态色。
+收起时，新未读、任务完成或出错会让对应位置的胶囊短暂亮起。会话新进入待回复或待批准状态时，岛的内沿会轻亮约一秒，橙色气泡保留到处理完毕。提示不改变岛的高度，也不自动展开。首次读取、重复刷新和重新连接不会重播旧请求。系统开启「减少动态效果」时只保留静态状态色。
 
 ## Relay 入口
 

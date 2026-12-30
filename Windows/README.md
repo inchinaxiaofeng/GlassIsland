@@ -17,7 +17,7 @@
 ## 安装
 
 1. 使用 Windows 10 或 11，需有 .NET Framework 4.8。先按 [Kit 的 Windows 说明](https://github.com/inchinaxiaofeng/clawd-studio-kit/tree/38bb015cad7e373062318aec268a915b63f0604d#快速安装windows) 安装后台服务，已有服务可以跳过。确认 [本机面板](http://127.0.0.1:23338/) 能显示会话。若没有会话，检查 Codex 中的 `session-tracker.py` 用户级 Hooks 是否已审核，并启动一次新会话。
-2. 按[构建与测试](#构建与测试)生成 1.8 版程序并双击 `.build\ClawdIsland-Setup.exe`，确认后会为当前用户安装并打开灵动岛。安装包和便携版均未签名，Windows 可能提示未知发布者。[v2.5.0 发布页](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.5.0) 中的预编译程序为 1.1 版，下文介绍的会话标题、终端定位、飞书原文、只读邮箱和面板缩放等功能需要从源码构建。
+2. 从 [Glass Island v2.6.0 发布页](https://github.com/inchinaxiaofeng/GlassIsland/releases/tag/v2.6.0) 下载 Windows 客户端 **Clawd Island 1.8.0**。先结束专注计时，双击 `ClawdIsland-Setup.exe` 安装或更新。也可直接运行便携版 `ClawdIsland.exe`，或按[构建与测试](#构建与测试)从源码编译。安装包和便携版均未签名，Windows 可能提示未知发布者。可使用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 与同页的 `SHA256SUMS.txt` 核对。
 3. 从开始菜单搜索 **Clawd Island** 即可再次打开。重复启动会展开已有窗口。安装器不要求管理员权限，不添加开机启动项，也不更改 Kit 的 Hooks 和日报计划。
 
 程序安装到 `%LOCALAPPDATA%\ClawdStudio\Island\ClawdIsland.exe`。在 `%USERPROFILE%\.config\clawd-studio` 下，`island-position.txt` 保存位置，`island-size.txt` 保存展开尺寸，`island-theme.txt` 保存外观。
