@@ -17,9 +17,10 @@ $refs = @('PresentationCore','PresentationFramework','WindowsBase','UIAutomation
 $refs += @('/r:System.Xaml.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
 $win = @('/target:winexe',"/win32icon:$PSScriptRoot\Island.ico","/win32manifest:$PSScriptRoot\app.manifest")
 $sources = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File).FullName
-$icons = foreach ($key in 'claude','codex','antigravity') {
+$resources = foreach ($key in 'claude','codex','antigravity') {
     "/resource:$PSScriptRoot\Assets\$key.png,Agents.$key.png"
 }
+$resources += "/resource:$PSScriptRoot\TeamMail.py,TeamMail.py"
 $installer = @('/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:Microsoft.CSharp.dll',"/resource:$app,ClawdIsland.exe","$PSScriptRoot\Setup\Setup.cs")
 
 function Invoke-IslandCompiler([string[]]$Options) {
@@ -27,10 +28,14 @@ function Invoke-IslandCompiler([string[]]$Options) {
     if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed.' }
 }
 
-Invoke-IslandCompiler ($refs + $win + $icons + @('/main:ClawdIsland.Program',"/out:$app") + $sources)
+Invoke-IslandCompiler ($refs + $win + $resources + @('/main:ClawdIsland.Program',"/out:$app") + $sources)
 Invoke-IslandCompiler ($win + @("/out:$setup") + $installer)
 
 if ($Test) {
+    if (Get-Command python.exe -ErrorAction SilentlyContinue) {
+        & python.exe -I -B -S "$PSScriptRoot\Tests\TeamMailTests.py"
+        if ($LASTEXITCODE -ne 0) { throw 'Team mail tests failed.' }
+    } else { Write-Warning 'Python not installed, skipping optional team mail tests.' }
     foreach ($name in 'Hud','Placement','Mail','ClaudeResume','ClaudeTerminal') {
         $unit = if ($name -eq 'Placement') { 'Desktop' } elseif ($name -eq 'Mail') { 'AgentMailStore' } else { $name }
         $exe = Join-Path $out "$($name)Tests.exe"
@@ -42,7 +47,7 @@ if ($Test) {
         if ($LASTEXITCODE -ne 0) { throw "$name tests failed." }
     }
     $preview = Join-Path $out 'Preview.exe'
-    Invoke-IslandCompiler ($refs + $icons + @('/target:exe','/main:ClawdIsland.Island',"/out:$preview","$PSScriptRoot\Tests\Preview.cs") + $sources)
+    Invoke-IslandCompiler ($refs + $resources + @('/target:exe','/main:ClawdIsland.Island',"/out:$preview","$PSScriptRoot\Tests\Preview.cs") + $sources)
     & $preview (Join-Path $out 'previews')
     if ($LASTEXITCODE -ne 0) { throw 'Preview rendering failed.' }
 

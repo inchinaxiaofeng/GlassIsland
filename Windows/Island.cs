@@ -118,7 +118,8 @@ namespace ClawdIsland
 
         async void Tick()
         {
-            if (mailEnabled && DateTime.UtcNow>=nextMailCheck) RefreshMail();
+            if (localEnabled && DateTime.UtcNow>=nextMailCheck) RefreshMail();
+            if (teamEnabled && DateTime.UtcNow>=nextTeamCheck) RefreshTeam();
             foreach (var clock in runningClocks) clock.Key.Text=Elapsed(clock.Value);
             if (focusId!=0)
             {
@@ -436,7 +437,7 @@ namespace ClawdIsland
                 var tip=online ? "Clawd Island · "+Number(state.Sessions.Count(Active))+" 运行中  "+
                     Number(state.Sessions.Count(s=>s.Unread))+" 未读  "+Number(state.Todos.Count(t=>!t.Done))+" 待办"+
                     (state.Inbox.Count>0?"  "+Number(state.Inbox.Count)+" 待确认":"") : "Clawd Island · 未连接";
-                if (mailEnabled) tip+="  "+(mail==null?"–":Number(MailUnread))+" 邮件";
+                if (mailEnabled) tip+="  "+(mail==null && teamMail==null?"–":Number(MailUnread))+" 邮件";
                 tray.Text=tip.Length>63 ? tip.Substring(0,63) : tip;
             }
         }

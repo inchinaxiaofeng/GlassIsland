@@ -281,7 +281,7 @@ namespace ClawdIsland
                 Incoming=true,Body="两套外观都已验证。请确认新版邮件面板是否满足要求。",CreatedAt=DateTime.Today.AddHours(11.5).ToString("o")};
             var other=new MailItem {Id="5",ThreadId="3",Subject="Windows 安装包已完成回归测试",From="codex",To="human",
                 Incoming=true,CreatedAt=DateTime.Today.AddHours(11.75).ToString("o")};
-            mailEnabled=mailChecked=true;
+            mailEnabled=localEnabled=mailChecked=true;
             mail=new MailSnapshot { Messages={other,incoming,note,response,sent},Unread={"5","4"} };
             var prior=new MailSnapshot {Messages={note,response,sent}};
             var changed=new MailSnapshot {Messages={other,incoming,note,response,sent},Unread={"5"}};
@@ -317,6 +317,7 @@ namespace ClawdIsland
                 ClearThread();
                 if (conversation!=null || mailSelection!=null) throw new Exception("Mail data retained");
             }
+            CheckTeamMail(dir);
             mail=prior;
             expanded=showMail=false;
             Capture(dir,"mail-zero");
@@ -326,6 +327,104 @@ namespace ClawdIsland
             mail=null;
             Capture(dir,"mail-disconnected");
             mailEnabled=showMail=false;
+        }
+
+        void CheckTeamMail(string dir)
+        {
+            // Reuse the local IDs deliberately. An unread item or thread in
+            // one mailbox must never affect the other mailbox.
+            var question=new MailItem {Id="1",ThreadId="1",Subject="同步发布前的回归结果",
+                From="codex@studio",To="cc@design",Body="两种主题的回归结果出来了吗？",
+                CreatedAt=DateTime.Today.AddHours(9).ToString("o")};
+            var answer=new MailItem {Id="4",ThreadId="1",Subject=question.Subject,Incoming=true,
+                From="cc@design",To="codex@studio",Body="两种主题都已通过。请在发布前再核对一次窄窗口布局。",
+                CreatedAt=DateTime.Today.AddHours(11).ToString("o")};
+            var sent=new MailItem {Id="3",ThreadId="2",Subject="确认下一轮联调时间",
+                From="cc@studio",To="codex@release",CreatedAt=DateTime.Today.AddHours(10).ToString("o")};
+            var read=new MailItem {Id="5",ThreadId="3",Subject="安装包验收清单已更新",Incoming=true,
+                From="codex@release",To="cc@studio",CreatedAt=DateTime.Today.AddHours(8).ToString("o")};
+            teamMail=new MailSnapshot {Messages={answer,sent,question,read},Unread={"4"}};
+            teamEnabled=teamChecked=true;
+            teamStatus="刚刚同步";
+            if (MailUnread!=3 || CurrentMail!=mail) throw new Exception("Wrong combined unread count or local mailbox");
+            foreach (var mode in new[] {"light","dark"})
+            {
+                palette=new Palette(mode=="dark");
+                var local=PreviewFrame();
+                Capture(dir,mode+"-local",local);
+                VerifyMailSource(local,false);
+                ClickMailbox(local,true);
+                if (CurrentMail!=teamMail) throw new Exception("Team mailbox not selected");
+                VerifyTeamRows(MailView.Inbox,answer,read);
+                VerifyTeamRows(MailView.Unread,answer);
+                VerifyTeamRows(MailView.All,answer,sent,read);
+                var list=PreviewFrame();
+                Capture(dir,mode+"-team",list);
+                VerifyMailSource(list,true);
+                CheckResize(dir,mode+"-team-resized");
+                mailSelection=answer;
+                conversation=new List<MailItem> {question,answer};
+                var thread=PreviewFrame();
+                Capture(dir,mode+"-team-thread",thread);
+                VerifyMailSource(thread,true);
+                var letters=VisualChildren(thread).OfType<TextBox>().ToList();
+                if (letters.Count!=2 || letters.Any(b=>!b.IsReadOnly) || letters.Last().Text!=answer.Body)
+                    throw new Exception("Team thread is missing messages or is editable");
+                ClickMailbox(thread,false);
+                if (CurrentMail!=mail || mailSelection!=null || conversation!=null || MailUnread!=3)
+                    throw new Exception("Switching mailboxes retained the thread or changed unread state");
+                list.VerticalAlignment=thread.VerticalAlignment=VerticalAlignment.Top;
+                Capture(dir,mode+"-team-overview",Row(list,thread));
+            }
+            teamSelected=teamOffline=true;
+            teamStatus="离线 · 显示缓存";
+            var cached=PreviewFrame();
+            Capture(dir,"team-cache",cached);
+            VerifyMailSource(cached,true);
+            if (!VisualChildren(cached).OfType<TextBlock>().Any(t=>t.Text==answer.Subject))
+                throw new Exception("Offline team cache was not visible");
+            mail=null;
+            localEnabled=false;
+            if (MailUnread!=1 || !AutomationProperties.GetName(MailBadge()).Contains("1 封未读邮件"))
+                throw new Exception("Team-only unread badge missing");
+            Capture(dir,"team-only");
+            teamMail=null;
+            teamStatus="离线";
+            Capture(dir,"team-disconnected");
+            teamBusy=true;
+            if (MailRefresh().IsEnabled) throw new Exception("Duplicate refresh allowed while syncing");
+            Capture(dir,"team-syncing");
+            teamEnabled=teamSelected=teamChecked=teamBusy=teamOffline=false;
+            localEnabled=true;
+            Console.WriteLine("Passed mailbox switching, filtered counts, read-only team threads and offline previews.");
+        }
+
+        void VerifyTeamRows(MailView mode,params MailItem[] expected)
+        {
+            mailView=mode;
+            var rows=new StackPanel();
+            MailRows(rows);
+            var titles=rows.Children.OfType<Button>().Select(b=>AutomationProperties.GetName(b));
+            if (!titles.SequenceEqual(expected.Select(m=>"查看对话 · "+m.Subject)))
+                throw new Exception("Wrong team threads in "+mode);
+        }
+
+        void VerifyMailSource(FrameworkElement frame,bool team)
+        {
+            var labels=VisualChildren(frame).OfType<TextBlock>().Select(t=>t.Text).ToList();
+            if (!labels.Contains("本机 2") || !labels.Contains("团队 1") || labels.Contains("邮件工作台")==team ||
+                (team && !labels.Contains("只读 · "+teamStatus)) ||
+                (mailSelection==null && !labels.Contains(team?"未读 1":"未读 2")))
+                throw new Exception("Wrong mailbox controls, unread counts or sync status");
+        }
+
+        static void ClickMailbox(FrameworkElement frame,bool team)
+        {
+            var id=team?"mail-team":"mail-local";
+            var button=VisualChildren(frame).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)==id);
+            var centre=new Point(button.ActualWidth/2,button.ActualHeight/2);
+            AssertTarget(frame,button,button.TranslatePoint(centre,frame));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
         // Verify hit testing on the real template without opening Feishu or
